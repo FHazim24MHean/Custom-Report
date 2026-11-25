@@ -194,9 +194,6 @@ async function main() {
       "app.mjs",
       "index.html",
       "styles.css",
-      "login.html",
-      "login.css",
-      "login.js",
       "package.json",
       "package-lock.json",
       "README.md",
@@ -238,8 +235,6 @@ async function main() {
       "update-service.ps1",
       "status-service.ps1",
       "uninstall-service.ps1",
-      "set-report-password.ps1",
-      "hash-password.js",
     ];
     for (const fileName of serviceFiles) {
       copyFile(path.join(__dirname, fileName), path.join(outputDirectory, fileName));

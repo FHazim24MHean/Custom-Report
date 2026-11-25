@@ -13,7 +13,6 @@ test("serves health, browser modules, and project configuration", async (t) => {
     apiOrigin: "http://127.0.0.1:9",
     staticRoot: path.resolve(__dirname, ".."),
     metadataPath: path.join(directory, "metadata.json"),
-    requireAuth: false,
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => {

@@ -15,8 +15,6 @@ const server = createReportServer({
   apiOrigin: API_ORIGIN,
   staticRoot: STATIC_ROOT,
   metadataPath,
-  username: process.env.REPORT_USERNAME,
-  passwordHash: process.env.REPORT_PASSWORD_HASH,
   trustProxyHttps: process.env.TRUST_PROXY_HTTPS === "true",
   upstreamHeaders,
 });

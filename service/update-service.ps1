@@ -16,8 +16,7 @@ foreach ($requiredPath in @(
     (Join-Path $payloadRoot "app\server.js"),
     (Join-Path $payloadRoot "runtime\node.exe"),
     $serviceExecutable,
-    $environmentFile,
-    (Join-Path $PSScriptRoot "hash-password.js")
+    $environmentFile
   )) {
   if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
     throw "Update cannot continue. Missing: $requiredPath"
@@ -35,22 +34,10 @@ if ($environmentContent -match '(?m)^PORT=') {
 } else {
   $environmentContent = "PORT=8081`n$environmentContent"
 }
+$environmentContent = [regex]::Replace($environmentContent, '(?m)^REPORT_USERNAME=.*(?:\r?\n|$)', '')
+$environmentContent = [regex]::Replace($environmentContent, '(?m)^REPORT_PASSWORD_HASH=.*(?:\r?\n|$)', '')
 if ($environmentContent -ne $previousEnvironmentContent) {
   Write-Utf8FileWithoutBom -Path $environmentFile -Content $environmentContent
-}
-if ($environmentContent -notmatch '(?m)^REPORT_USERNAME=.+$' -or
-    $environmentContent -notmatch '(?m)^REPORT_PASSWORD_HASH=scrypt:[a-f0-9]{32}:[a-f0-9]{128}$') {
-  if ($environmentContent -notmatch '(?m)^REPORT_USERNAME=') {
-    $environmentContent += "`nREPORT_USERNAME=`n"
-  }
-  if ($environmentContent -notmatch '(?m)^REPORT_PASSWORD_HASH=') {
-    $environmentContent += "REPORT_PASSWORD_HASH=`n"
-  }
-  Write-Utf8FileWithoutBom -Path $environmentFile -Content $environmentContent
-  Set-ReportLoginCredential `
-    -EnvironmentFile $environmentFile `
-    -NodePath (Join-Path $payloadRoot "runtime\node.exe") `
-    -HashScript (Join-Path $PSScriptRoot "hash-password.js")
 }
 
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
@@ -94,9 +81,13 @@ try {
 
   $configuredPort = Get-ConfiguredPort -EnvironmentFile $environmentFile
   Wait-ServiceHealthy -Port $configuredPort | Out-Null
-  Copy-Item -LiteralPath (Join-Path $PSScriptRoot "hash-password.js") -Destination (Join-Path $InstallRoot "scripts\hash-password.js") -Force
-  Copy-Item -LiteralPath (Join-Path $PSScriptRoot "set-report-password.ps1") -Destination (Join-Path $InstallRoot "scripts\set-report-password.ps1") -Force
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot "service-common.ps1") -Destination (Join-Path $InstallRoot "scripts\service-common.ps1") -Force
+  foreach ($obsoleteScript in @("hash-password.js", "set-report-password.ps1")) {
+    $obsoletePath = Join-Path $InstallRoot "scripts\$obsoleteScript"
+    if (Test-Path -LiteralPath $obsoletePath) {
+      Remove-Item -LiteralPath $obsoletePath -Force
+    }
+  }
   Set-ServiceDirectoryPermissions -InstallRoot $InstallRoot
   Write-Host "Update completed successfully. Backup: $backupRoot"
 } catch {

@@ -32,7 +32,9 @@ Get-ChildItem -Recurse | Unblock-File
 
 Do not paste Markdown link syntax such as `[http://host:8080](http://host:8080)`. `ApiOrigin` must be a plain URL.
 
-The installer prompts for a report username and password, installs the automatic service, checks `http://127.0.0.1:8081/health`, and optionally creates a Domain/Private firewall rule.
+The installer installs the automatic service, checks `http://127.0.0.1:8081/health`, and optionally creates a Domain/Private firewall rule.
+
+The report UI has no separate login. Access is controlled by network reachability to TCP port `8081`; GridVis authentication does not authenticate this service.
 
 Open the report using either the server IP or a DNS name that resolves to it:
 
@@ -100,20 +102,6 @@ The updater:
 7. Restores the previous release automatically if startup fails.
 
 Configuration and saved report links are not replaced during an update.
-
-## Change Report Login
-
-Run from the installed scripts directory as Administrator:
-
-```powershell
-.\set-report-password.ps1
-```
-
-Restart the service after changing credentials:
-
-```powershell
-Restart-Service CustomReportGenerator
-```
 
 ## GridVis Authentication
 

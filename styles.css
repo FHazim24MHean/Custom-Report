@@ -59,11 +59,6 @@ h1 {
   background: rgba(255, 255, 255, 0.8);
 }
 
-.logout-button {
-  float: right;
-  margin-bottom: 16px;
-}
-
 .page-switch-button {
   border: none;
   border-radius: 999px;
@@ -1887,12 +1882,6 @@ h1 {
 @media (max-width: 640px) {
   .ribbon {
     grid-template-columns: 1fr;
-  }
-
-  .logout-button {
-    float: none;
-    width: 100%;
-    margin: 0 0 14px;
   }
 
   .analytics-header,
