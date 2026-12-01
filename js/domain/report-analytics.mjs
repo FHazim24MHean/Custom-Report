@@ -124,6 +124,76 @@ export function buildParameterTrend(samples = []) {
   };
 }
 
+export function buildPeriodComparison(samples = [], options = {}) {
+  const granularity = normalizeComparisonGranularity(options.granularity);
+  const primary = parseComparisonPeriod(granularity, options.primaryPeriod);
+  const comparison = parseComparisonPeriod(granularity, options.comparisonPeriod);
+  const bucketCount = getComparisonBucketCount(granularity, primary);
+  const comparisonBucketCount = getComparisonBucketCount(granularity, comparison);
+  const totalBuckets = Math.max(bucketCount, comparisonBucketCount);
+  const primaryBuckets = Array.from({ length: bucketCount }, () => []);
+  const comparisonBuckets = Array.from({ length: comparisonBucketCount }, () => []);
+
+  (Array.isArray(samples) ? samples : [])
+    .map(normalizeTrendSample)
+    .filter((sample) => sample.timestamp > 0 && Number.isFinite(sample.value))
+    .forEach((sample) => {
+      const date = new Date(sample.timestamp);
+      const primaryIndex = getComparisonBucketIndex(date, granularity, primary);
+      if (primaryIndex >= 0) primaryBuckets[primaryIndex].push(sample.value);
+      const comparisonIndex = getComparisonBucketIndex(date, granularity, comparison);
+      if (comparisonIndex >= 0) comparisonBuckets[comparisonIndex].push(sample.value);
+    });
+
+  return {
+    granularity,
+    xLabels: buildComparisonLabels(granularity, totalBuckets),
+    primary: buildComparisonSeries(primary, primaryBuckets),
+    comparison: buildComparisonSeries(comparison, comparisonBuckets),
+  };
+}
+
+export function getComparisonPeriodBounds(granularity, periodValue) {
+  const safeGranularity = normalizeComparisonGranularity(granularity);
+  const period = parseComparisonPeriod(safeGranularity, periodValue);
+  if (!period) return null;
+
+  if (safeGranularity === "day") {
+    return { startDate: period.value, endDate: period.value };
+  }
+  if (safeGranularity === "month") {
+    return {
+      startDate: `${period.year}-${String(period.month + 1).padStart(2, "0")}-01`,
+      endDate: `${period.year}-${String(period.month + 1).padStart(2, "0")}-${String(daysInMonth(period.year, period.month)).padStart(2, "0")}`,
+    };
+  }
+  return {
+    startDate: `${period.year}-01-01`,
+    endDate: `${period.year}-12-31`,
+  };
+}
+
+export function getDefaultComparisonPeriods(samples = [], granularity = "month") {
+  const safeGranularity = normalizeComparisonGranularity(granularity);
+  const normalized = (Array.isArray(samples) ? samples : [])
+    .map(normalizeTrendSample)
+    .filter((sample) => sample.timestamp > 0)
+    .sort((left, right) => left.timestamp - right.timestamp);
+  const latest = normalized.length
+    ? new Date(normalized[normalized.length - 1].timestamp)
+    : new Date();
+  const previous = new Date(latest.getTime());
+
+  if (safeGranularity === "day") previous.setDate(previous.getDate() - 1);
+  if (safeGranularity === "month") previous.setMonth(previous.getMonth() - 1, 1);
+  if (safeGranularity === "year") previous.setFullYear(previous.getFullYear() - 1);
+
+  return {
+    primaryPeriod: formatComparisonPeriod(safeGranularity, latest),
+    comparisonPeriod: formatComparisonPeriod(safeGranularity, previous),
+  };
+}
+
 export function buildComplianceHeatmap(records = [], options = {}) {
   const scopeKey = String(options?.scopeKey || "all").trim() || "all";
   const maxDays = Math.max(1, Number.parseInt(options?.maxDays, 10) || 31);
@@ -462,6 +532,104 @@ function summarizeValues(values) {
     max: round(Math.max(...numeric), 4),
     count: numeric.length,
   };
+}
+
+function normalizeComparisonGranularity(value) {
+  const safeValue = String(value || "").trim().toLowerCase();
+  return ["day", "month", "year"].includes(safeValue) ? safeValue : "month";
+}
+
+function parseComparisonPeriod(granularity, value) {
+  const text = String(value || "").trim();
+  let match;
+  if (granularity === "day") {
+    match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  } else if (granularity === "month") {
+    match = text.match(/^(\d{4})-(\d{2})$/);
+  } else {
+    match = text.match(/^(\d{4})$/);
+  }
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = granularity === "year" ? 0 : Number(match[2]) - 1;
+  const day = granularity === "day" ? Number(match[3]) : 1;
+  const date = new Date(year, month, day);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+  return {
+    year,
+    month,
+    day,
+    value: text,
+    label: formatComparisonPeriodLabel(granularity, date),
+  };
+}
+
+function getComparisonBucketCount(granularity, period) {
+  if (!period) return 0;
+  if (granularity === "day") return 24;
+  if (granularity === "month") return daysInMonth(period.year, period.month);
+  return 12;
+}
+
+function getComparisonBucketIndex(date, granularity, period) {
+  if (!period || !(date instanceof Date) || Number.isNaN(date.getTime())) return -1;
+  if (date.getFullYear() !== period.year) return -1;
+  if (granularity === "year") return date.getMonth();
+  if (date.getMonth() !== period.month) return -1;
+  if (granularity === "month") return date.getDate() - 1;
+  return date.getDate() === period.day ? date.getHours() : -1;
+}
+
+function buildComparisonLabels(granularity, count) {
+  if (granularity === "day") {
+    return Array.from({ length: count }, (_, index) => `${String(index).padStart(2, "0")}:00`);
+  }
+  if (granularity === "month") {
+    return Array.from({ length: count }, (_, index) => String(index + 1));
+  }
+  return Array.from({ length: count }, (_, index) =>
+    new Intl.DateTimeFormat("en-MY", { month: "short" }).format(new Date(2000, index, 1))
+  );
+}
+
+function buildComparisonSeries(period, buckets) {
+  if (!period) return null;
+  const points = buckets.map((values, index) => ({ index, ...summarizeValues(values) }));
+  return {
+    ...period,
+    points,
+    sampleCount: points.reduce((total, point) => total + point.count, 0),
+  };
+}
+
+function formatComparisonPeriod(granularity, date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  if (granularity === "day") return `${year}-${month}-${day}`;
+  if (granularity === "month") return `${year}-${month}`;
+  return String(year);
+}
+
+function formatComparisonPeriodLabel(granularity, date) {
+  if (granularity === "day") {
+    return new Intl.DateTimeFormat("en-MY", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    }).format(date);
+  }
+  if (granularity === "month") {
+    return new Intl.DateTimeFormat("en-MY", { month: "long", year: "numeric" }).format(date);
+  }
+  return String(date.getFullYear());
 }
 
 function daysInMonth(year, month) {

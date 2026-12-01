@@ -14,9 +14,12 @@ import {
   buildDeviceRankings,
   buildHourlyLoadProfile,
   buildParameterTrend,
+  buildPeriodComparison,
   buildPowerQualityTimeline,
   buildScopeKey,
   getAnalyticsScopeOptions,
+  getComparisonPeriodBounds,
+  getDefaultComparisonPeriods,
 } from "/js/domain/report-analytics.mjs";
 import { buildBillingAnalytics } from "/js/domain/billing-analytics.mjs";
 import { filterColumnGroups, getColumnsWithData } from "/js/domain/table-columns.mjs";
@@ -134,6 +137,12 @@ const state = {
   reportLinkSlugEdited: false,
   reportAbortController: null,
   reportProgressHideTimer: null,
+  dataExportResolution: "auto",
+  analyticsComparisonGranularity: "month",
+  analyticsPrimaryPeriod: "",
+  analyticsComparisonPeriod: "",
+  analyticsComparisonCache: new Map(),
+  analyticsComparisonLoading: false,
 };
 
 const projectSelect = document.getElementById("projectSelect");
@@ -144,6 +153,8 @@ const deviceDropdownButton = document.getElementById("deviceDropdownButton");
 const deviceDropdownMenu = document.getElementById("deviceDropdownMenu");
 const deviceOptions = document.getElementById("deviceOptions");
 const typeSelect = document.getElementById("typeSelect");
+const dataExportResolutionField = document.getElementById("dataExportResolutionField");
+const dataExportResolutionSelect = document.getElementById("dataExportResolutionSelect");
 const timeRangeSelect = document.getElementById("timeRangeSelect");
 const customDateRange = document.getElementById("customDateRange");
 const customStartDate = document.getElementById("customStartDate");
@@ -201,6 +212,12 @@ const analyticsMonthlyChartTitle = document.getElementById("analyticsMonthlyChar
 const analyticsMonthlyLegend = document.getElementById("analyticsMonthlyLegend");
 const analyticsMonthlyChart = document.getElementById("analyticsMonthlyChart");
 const analyticsTrendMessage = document.getElementById("analyticsTrendMessage");
+const analyticsComparisonGranularitySelect = document.getElementById("analyticsComparisonGranularitySelect");
+const analyticsPrimaryPeriodInput = document.getElementById("analyticsPrimaryPeriodInput");
+const analyticsComparisonPeriodInput = document.getElementById("analyticsComparisonPeriodInput");
+const analyticsPrimaryPeriodLabel = document.getElementById("analyticsPrimaryPeriodLabel");
+const analyticsComparisonPeriodLabel = document.getElementById("analyticsComparisonPeriodLabel");
+const loadAnalyticsComparisonButton = document.getElementById("loadAnalyticsComparisonButton");
 const analyticsComplianceHeatmap = document.getElementById("analyticsComplianceHeatmap");
 const analyticsHeatmapMessage = document.getElementById("analyticsHeatmapMessage");
 const analyticsDeviceRanking = document.getElementById("analyticsDeviceRanking");
@@ -319,6 +336,7 @@ const saveBillingConfigurationButton = document.getElementById("saveBillingConfi
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
   toggleCustomDateRange(false);
+  updateReportModeControls();
   renderConfigMetricForm();
   initializeMonthlyThresholdMonth();
   renderActivePage();
@@ -382,12 +400,28 @@ function bindEvents() {
   analyticsDeviceSelect.addEventListener("change", () => {
     state.analyticsDeviceId = analyticsDeviceSelect.value || "";
     state.analyticsMetricKey = "";
+    resetAnalyticsComparisonPeriods();
     renderAnalyticsPage();
   });
   analyticsMetricSelect.addEventListener("change", () => {
     state.analyticsMetricKey = analyticsMetricSelect.value || "";
+    resetAnalyticsComparisonPeriods();
     renderAnalyticsPage();
   });
+  analyticsComparisonGranularitySelect.addEventListener("change", () => {
+    state.analyticsComparisonGranularity = analyticsComparisonGranularitySelect.value || "month";
+    resetAnalyticsComparisonPeriods();
+    renderAnalyticsPage();
+  });
+  analyticsPrimaryPeriodInput.addEventListener("change", () => {
+    state.analyticsPrimaryPeriod = analyticsPrimaryPeriodInput.value;
+    renderAnalyticsPage();
+  });
+  analyticsComparisonPeriodInput.addEventListener("change", () => {
+    state.analyticsComparisonPeriod = analyticsComparisonPeriodInput.value;
+    renderAnalyticsPage();
+  });
+  loadAnalyticsComparisonButton.addEventListener("click", loadSelectedAnalyticsComparison);
 
   dataResultTab.addEventListener("click", () => setActiveResultTab("data"));
   analyticsResultTab.addEventListener("click", () => setActiveResultTab("analytics"));
@@ -443,6 +477,11 @@ function bindEvents() {
 
   typeSelect.addEventListener("change", (event) => {
     state.selectedType = event.target.value;
+    updateReportModeControls();
+  });
+
+  dataExportResolutionSelect.addEventListener("change", (event) => {
+    state.dataExportResolution = String(event.target.value || "auto");
   });
 
   timeRangeSelect.addEventListener("change", (event) => {
@@ -1007,7 +1046,7 @@ function renderResultWorkspace() {
   reportResultsWorkspace.classList.toggle("hidden", !hasSession);
   if (!hasSession) return;
 
-  const supportsDerivedViews = state.reportSession.reportType !== "hist-events";
+  const supportsDerivedViews = state.reportSession.reportType === "histvalues";
   analyticsResultTab.disabled = !supportsDerivedViews;
   billingResultTab.disabled = !supportsDerivedViews;
   if (!supportsDerivedViews && state.activeResultTab !== "data") state.activeResultTab = "data";
@@ -1191,15 +1230,17 @@ function renderAnalyticsTrends() {
   const metric = availableMetrics.find((item) => item.key === state.analyticsMetricKey);
   if (!selectedTable || !metric) {
     analyticsAnnualChartTitle.textContent = "Monthly average";
-    analyticsMonthlyChartTitle.textContent = "Latest month vs previous month";
+    analyticsMonthlyChartTitle.textContent = "Choose two periods";
     analyticsMonthlyLegend.innerHTML = "";
+    loadAnalyticsComparisonButton.disabled = true;
     renderAnalyticsChartEmpty(analyticsAnnualChart, "No numeric parameter history is available for this scope.");
     renderAnalyticsChartEmpty(analyticsMonthlyChart, "Select a device with historical parameter data.");
     analyticsTrendMessage.textContent = "The chart uses numeric values retained in the generated report.";
     return;
   }
 
-  const trend = buildParameterTrend(getAnalyticsTrendSamples(selectedTable, metric));
+  const reportSamples = getAnalyticsTrendSamples(selectedTable, metric);
+  const trend = buildParameterTrend(reportSamples);
   const annualValues = trend.annual.points.map((point) => point.average);
   const annualRanges = trend.annual.points.map((point) => ({ min: point.min, max: point.max }));
   const unitSuffix = metric.unit ? ` (${metric.unit})` : "";
@@ -1213,41 +1254,44 @@ function renderAnalyticsTrends() {
     unit: metric.unit,
   });
 
-  const comparison = trend.monthlyComparison;
-  if (!comparison.current || !comparison.previous) {
-    analyticsMonthlyChartTitle.textContent = "Latest month vs previous month";
+  syncAnalyticsComparisonControls(reportSamples);
+  const comparisonSamples = getAnalyticsComparisonSamples(reportSamples, selectedTable.deviceId, metric.key);
+  const comparison = buildPeriodComparison(comparisonSamples, {
+    granularity: state.analyticsComparisonGranularity,
+    primaryPeriod: state.analyticsPrimaryPeriod,
+    comparisonPeriod: state.analyticsComparisonPeriod,
+  });
+  if (!comparison.primary || !comparison.comparison) {
+    analyticsMonthlyChartTitle.textContent = "Choose two valid periods";
     analyticsMonthlyLegend.innerHTML = "";
-    renderAnalyticsChartEmpty(analyticsMonthlyChart, "At least one valid timestamp is required.");
+    renderAnalyticsChartEmpty(analyticsMonthlyChart, "Select valid primary and comparison periods.");
   } else {
-    const currentValues = comparison.days.map(
-      (day) => comparison.current.points[day - 1]?.average ?? null
-    );
-    const previousValues = comparison.days.map(
-      (day) => comparison.previous.points[day - 1]?.average ?? null
-    );
-    analyticsMonthlyChartTitle.textContent = `${comparison.current.label} vs ${comparison.previous.label}${unitSuffix}`;
+    const primaryValues = comparison.primary.points.map((point) => point.average);
+    const comparisonValues = comparison.comparison.points.map((point) => point.average);
+    analyticsMonthlyChartTitle.textContent = `${comparison.primary.label} vs ${comparison.comparison.label}${unitSuffix}`;
     analyticsMonthlyLegend.innerHTML = `
-      <span><i class="analytics-line-key current"></i>${escapeHtml(comparison.current.label)}</span>
-      <span><i class="analytics-line-key previous"></i>${escapeHtml(comparison.previous.label)}</span>
+      <span><i class="analytics-line-key current"></i>${escapeHtml(comparison.primary.label)}</span>
+      <span><i class="analytics-line-key previous"></i>${escapeHtml(comparison.comparison.label)}</span>
     `;
     renderAnalyticsLineChart(analyticsMonthlyChart, {
-      ariaLabel: `${metric.label} comparison for ${comparison.current.label} and ${comparison.previous.label}`,
-      xLabels: comparison.days.map(String),
+      ariaLabel: `${metric.label} comparison for ${comparison.primary.label} and ${comparison.comparison.label}`,
+      xLabels: comparison.xLabels,
       series: [
-        { label: comparison.current.label, color: "#0f766e", values: currentValues },
-        { label: comparison.previous.label, color: "#d97706", values: previousValues },
+        { label: comparison.primary.label, color: "#0f766e", values: primaryValues },
+        { label: comparison.comparison.label, color: "#d97706", values: comparisonValues },
       ],
       decimals: metric.decimals,
       unit: metric.unit,
-      compactDayLabels: true,
+      compactDayLabels: state.analyticsComparisonGranularity !== "year",
     });
   }
 
   const monthsAvailable = trend.annual.points.filter((point) => point.count > 0).length;
-  const previousMonthAvailable = comparison.previous?.points.some((point) => point.count > 0);
   const messages = [`${trend.sampleCount} reading(s) available; ${monthsAvailable} of the latest 12 months are plotted.`];
   if (monthsAvailable < 12) messages.push("Generate Last 365 Days or a full-year custom range for a complete annual chart.");
-  if (!previousMonthAvailable) messages.push("The previous month is outside the generated report range.");
+  if (!comparison.primary?.sampleCount || !comparison.comparison?.sampleCount) {
+    messages.push("One or both selected periods are not loaded. Choose Load Comparison to request them from GridVis.");
+  }
   analyticsTrendMessage.textContent = messages.join(" ");
 }
 
@@ -1278,6 +1322,183 @@ function getAnalyticsTrendSamples(deviceTable, metric) {
       };
     })
     .filter((sample) => sample.capturedAt && Number.isFinite(sample.value));
+}
+
+function resetAnalyticsComparisonPeriods() {
+  state.analyticsPrimaryPeriod = "";
+  state.analyticsComparisonPeriod = "";
+}
+
+function syncAnalyticsComparisonControls(samples) {
+  const granularity = ["day", "month", "year"].includes(state.analyticsComparisonGranularity)
+    ? state.analyticsComparisonGranularity
+    : "month";
+  state.analyticsComparisonGranularity = granularity;
+  analyticsComparisonGranularitySelect.value = granularity;
+
+  const inputType = granularity === "year" ? "number" : granularity;
+  [analyticsPrimaryPeriodInput, analyticsComparisonPeriodInput].forEach((input) => {
+    if (input.type !== inputType) input.type = inputType;
+    if (granularity === "year") {
+      input.min = "2000";
+      input.max = "2100";
+      input.step = "1";
+    } else {
+      input.removeAttribute("min");
+      input.removeAttribute("max");
+      input.removeAttribute("step");
+    }
+  });
+
+  const defaults = getDefaultComparisonPeriods(samples, granularity);
+  if (!state.analyticsPrimaryPeriod) state.analyticsPrimaryPeriod = defaults.primaryPeriod;
+  if (!state.analyticsComparisonPeriod) state.analyticsComparisonPeriod = defaults.comparisonPeriod;
+  analyticsPrimaryPeriodInput.value = state.analyticsPrimaryPeriod;
+  analyticsComparisonPeriodInput.value = state.analyticsComparisonPeriod;
+  const periodLabel = granularity === "day" ? "Day" : granularity === "year" ? "Year" : "Month";
+  analyticsPrimaryPeriodLabel.textContent = `Primary ${periodLabel}`;
+  analyticsComparisonPeriodLabel.textContent = `Compare With ${periodLabel}`;
+  loadAnalyticsComparisonButton.disabled = state.analyticsComparisonLoading;
+  loadAnalyticsComparisonButton.textContent = state.analyticsComparisonLoading
+    ? "Loading..."
+    : "Load Comparison";
+}
+
+function getAnalyticsComparisonCacheKey(deviceId, metricKey, granularity, period) {
+  return [state.projectName, deviceId, metricKey, granularity, period].map(String).join("::");
+}
+
+function getAnalyticsComparisonSamples(reportSamples, deviceId, metricKey) {
+  const samples = [...(Array.isArray(reportSamples) ? reportSamples : [])];
+  [state.analyticsPrimaryPeriod, state.analyticsComparisonPeriod].forEach((period) => {
+    const key = getAnalyticsComparisonCacheKey(
+      deviceId,
+      metricKey,
+      state.analyticsComparisonGranularity,
+      period
+    );
+    const cached = state.analyticsComparisonCache.get(key);
+    if (Array.isArray(cached)) samples.push(...cached);
+  });
+  const seen = new Set();
+  return samples.filter((sample) => {
+    const key = `${sample?.capturedAt}|${sample?.value}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function loadSelectedAnalyticsComparison() {
+  if (state.analyticsComparisonLoading || !state.reportSession) return;
+  const metric = ANALYTICS_TREND_METRICS.find((item) => item.key === state.analyticsMetricKey);
+  const deviceId = state.analyticsDeviceId;
+  const periods = [state.analyticsPrimaryPeriod, state.analyticsComparisonPeriod];
+  const bounds = periods.map((period) =>
+    getComparisonPeriodBounds(state.analyticsComparisonGranularity, period)
+  );
+  if (!metric || !deviceId || bounds.some((item) => !item)) {
+    analyticsTrendMessage.textContent = "Select a device, parameter, and two valid periods.";
+    return;
+  }
+
+  state.analyticsComparisonLoading = true;
+  syncAnalyticsComparisonControls([]);
+  analyticsTrendMessage.textContent = "Loading selected comparison periods from GridVis...";
+  let loadError = "";
+  try {
+    for (let index = 0; index < periods.length; index += 1) {
+      const cacheKey = getAnalyticsComparisonCacheKey(
+        deviceId,
+        metric.key,
+        state.analyticsComparisonGranularity,
+        periods[index]
+      );
+      if (state.analyticsComparisonCache.has(cacheKey)) continue;
+      const samples = await fetchAnalyticsComparisonSamples(
+        state.projectName,
+        deviceId,
+        metric,
+        bounds[index],
+        state.analyticsComparisonGranularity
+      );
+      state.analyticsComparisonCache.set(cacheKey, samples);
+    }
+  } catch (error) {
+    loadError = `Comparison request failed. ${error.message}`;
+  } finally {
+    state.analyticsComparisonLoading = false;
+    renderAnalyticsPage();
+    if (loadError) analyticsTrendMessage.textContent = loadError;
+  }
+}
+
+async function fetchAnalyticsComparisonSamples(projectName, deviceId, metric, bounds, granularity) {
+  const descriptions = await fetchDeviceValueDescriptions(projectName, deviceId);
+  const requestSpecs = selectAnalyticsRequestSpecs(
+    buildNominalRequestSpecsForDevice(descriptions, { fallbackToLegacyExtraMetrics: true }),
+    metric.key
+  );
+  if (!requestSpecs.length) {
+    throw new Error(`${metric.label} is not exposed by the selected device.`);
+  }
+
+  const filters = {
+    type: "histvalues",
+    range: "custom",
+    startDate: bounds.startDate,
+    endDate: bounds.endDate,
+    timebase: granularity === "day" ? 3600 : 86400,
+  };
+  const tasks = requestSpecs.map((requestSpec) => async () => {
+    const requestUrl = buildHistoryUrl(projectName, deviceId, filters, {
+      metric: requestSpec.queryValue,
+      phase: requestSpec.phase,
+    });
+    const xmlText = await getText(requestUrl, "application/xml");
+    return normalizeNominalValueXml(
+      xmlText,
+      deviceId,
+      requestSpec.metricName,
+      requestSpec.phase
+    );
+  });
+  const settled = await runTaskPool(tasks, { concurrency: 6 });
+  const readings = settled
+    .filter((item) => item.status === "fulfilled")
+    .flatMap((item) => item.value);
+  if (!readings.length) return [];
+  return buildAnalyticsSamplesFromReadings(readings, metric);
+}
+
+function selectAnalyticsRequestSpecs(requestSpecs, metricKey) {
+  const requiredMetricNames =
+    metricKey === "V_AVG" || metricKey === "V_UNBALANCE"
+      ? new Set(["U_Effective"])
+      : metricKey === "A_AVG" || metricKey === "A_UNBALANCE"
+        ? new Set(["I_Effective"])
+        : new Set([metricKey]);
+  return dedupeNominalRequestSpecs(
+    (Array.isArray(requestSpecs) ? requestSpecs : []).filter((spec) =>
+      requiredMetricNames.has(spec.metricName)
+    )
+  );
+}
+
+function buildAnalyticsSamplesFromReadings(readings, metric) {
+  const byTimestamp = new Map();
+  (Array.isArray(readings) ? readings : []).forEach((reading) => {
+    const capturedAt = String(reading?.capturedAt || "");
+    if (!capturedAt) return;
+    if (!byTimestamp.has(capturedAt)) byTimestamp.set(capturedAt, {});
+    Object.assign(byTimestamp.get(capturedAt), reading.metrics || {});
+  });
+  const scale = Number.isFinite(metric?.scale) ? metric.scale : 1;
+  return Array.from(byTimestamp.entries()).flatMap(([capturedAt, sourceMetrics]) => {
+    const metrics = { ...sourceMetrics, ...buildDerivedNominalMetrics(sourceMetrics) };
+    const value = parseNumericValue(metrics[metric.key]);
+    return Number.isFinite(value) ? [{ capturedAt, value: value * scale }] : [];
+  });
 }
 
 function renderAnalyticsOperationalViews(records, events) {
@@ -4140,6 +4361,12 @@ function toggleCustomDateRange(show) {
   customDateRange.classList.toggle("hidden", !show);
 }
 
+function updateReportModeControls() {
+  const isDataExport = state.selectedType === "data-export";
+  dataExportResolutionField.classList.toggle("hidden", !isDataExport);
+  generateReportButton.textContent = isDataExport ? "Load Export Data" : "Generate Report";
+}
+
 function logApi(message, extra = null) {
   if (!API_CONFIG.debugApi) {
     return;
@@ -4947,12 +5174,23 @@ async function onGenerateReport() {
     }
   }
 
+  if (state.selectedType === "data-export") {
+    if (state.selectedDeviceIds.size !== 1) {
+      setStatus("Historical Data Export requires exactly one selected device.", true);
+      return;
+    }
+    await generateHistoricalDataExport();
+    return;
+  }
+
   state.reportAbortController?.abort();
   const reportAbortController = new AbortController();
   state.reportAbortController = reportAbortController;
   state.reportSession = null;
   state.latestBillingSummary = null;
   state.latestBillingRows = [];
+  state.analyticsComparisonCache.clear();
+  resetAnalyticsComparisonPeriods();
   renderResultWorkspace();
   beginReportProgress();
   setReportLoadingState(true);
@@ -5071,6 +5309,223 @@ async function onGenerateReport() {
       state.reportAbortController = null;
     }
   }
+}
+
+async function generateHistoricalDataExport() {
+  const deviceId = [...state.selectedDeviceIds][0];
+  state.reportAbortController?.abort();
+  const reportAbortController = new AbortController();
+  state.reportAbortController = reportAbortController;
+  state.reportSession = null;
+  state.latestBillingSummary = null;
+  state.latestBillingRows = [];
+  state.analyticsComparisonCache.clear();
+  resetAnalyticsComparisonPeriods();
+  renderResultWorkspace();
+  beginReportProgress();
+  setReportLoadingState(true);
+  setStatus("Loading historical export data...");
+
+  try {
+    const filters = {
+      type: "histvalues",
+      range: state.selectedTimeRange,
+      startDate: customStartDate.value,
+      endDate: customEndDate.value,
+      timebase: resolveDataExportTimebase(),
+      signal: reportAbortController.signal,
+    };
+    const rows = await fetchHistoricalDataExportRows(state.projectName, deviceId, filters, {
+      onProgress: ({ completed, total }) => {
+        const percent = total ? 12 + Math.round((completed / total) * 82) : 12;
+        updateReportProgress(percent, "Loading historical data", `${completed}/${total} parameter requests`);
+      },
+    });
+    const columns = [
+      "Timestamp",
+      "Device",
+      "Value",
+      "Type",
+      "Type Name",
+      "Value Name",
+      "Unit",
+      "Minimum",
+      "Average",
+      "Maximum",
+    ];
+    state.latestDeviceTables = [];
+    state.latestDatasetColumns = columns;
+    state.latestDatasetColumnGroups = [];
+    renderDeviceTabs();
+    renderTable(rows, columns, []);
+    renderMainIntakeReportTable([]);
+    renderPowerQualityReportTable([]);
+    state.reportSession = {
+      projectName: state.projectName,
+      projectLabel: getProjectDisplayName(state.projectName),
+      reportType: "data-export",
+      range: state.selectedTimeRange,
+      rangeLabel: getSelectedRangeLabel(),
+      startDate: filters.startDate || "",
+      endDate: filters.endDate || "",
+      deviceIds: [deviceId],
+      generatedAt: new Date().toISOString(),
+      timebase: filters.timebase,
+    };
+    state.activeResultTab = "data";
+    renderResultWorkspace();
+    setStatus(
+      `Historical export data loaded. Device: ${getDeviceDisplayName(deviceId)} | Rows: ${rows.length} | Resolution: ${formatTimebaseLabel(filters.timebase)}`
+    );
+    completeReportProgress(`${rows.length} historical value row(s) loaded`);
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      setStatus("Historical data export cancelled.");
+      failReportProgress("Historical data export cancelled");
+      return;
+    }
+    state.latestDeviceTables = [];
+    renderTable([], []);
+    renderMainIntakeReportTable([]);
+    renderPowerQualityReportTable([]);
+    state.reportSession = null;
+    renderResultWorkspace();
+    setStatus(`Historical data export failed. ${error.message}`, true);
+    failReportProgress("Historical data export failed");
+  } finally {
+    setReportLoadingState(false);
+    if (state.reportAbortController === reportAbortController) {
+      state.reportAbortController = null;
+    }
+  }
+}
+
+function resolveDataExportTimebase() {
+  const selected = Number(state.dataExportResolution);
+  if ([900, 3600, 86400].includes(selected)) return selected;
+  const estimatedDays = estimateSelectedRangeDays();
+  if (estimatedDays <= 2) return 900;
+  if (estimatedDays <= 45) return 3600;
+  return 86400;
+}
+
+function estimateSelectedRangeDays() {
+  if (state.selectedTimeRange === "custom" && customStartDate.value && customEndDate.value) {
+    const start = new Date(`${customStartDate.value}T00:00:00Z`).getTime();
+    const end = new Date(`${customEndDate.value}T00:00:00Z`).getTime();
+    return Math.max(1, Math.round((end - start) / (24 * 60 * 60 * 1000)) + 1);
+  }
+  const knownDays = {
+    today: 1,
+    yesterday: 1,
+    last7: 7,
+    last30: 30,
+    thismonth: 31,
+    lastmonth: 31,
+    last6: 184,
+    last365: 365,
+    lastyear: 365,
+  };
+  return knownDays[state.selectedTimeRange] || 1;
+}
+
+function formatTimebaseLabel(timebase) {
+  if (timebase === 900) return "15 minutes";
+  if (timebase === 3600) return "hourly";
+  return "daily";
+}
+
+async function fetchHistoricalDataExportRows(projectName, deviceId, filters, options = {}) {
+  state.latestApiUrls = [];
+  const descriptions = await fetchDeviceValueDescriptions(projectName, deviceId, {
+    signal: filters.signal,
+  });
+  const requestSpecs = buildHistoricalDataExportRequestSpecs(descriptions);
+  if (!requestSpecs.length) {
+    throw new Error("The selected device exposes no historical value types.");
+  }
+
+  const tasks = requestSpecs.map((requestSpec, index) => async () => {
+    const requestUrl = buildHistoryUrl(projectName, deviceId, filters, {
+      metric: requestSpec.queryValue,
+      phase: requestSpec.phase,
+    });
+    state.latestApiUrls.push(requestUrl);
+    if (index === 0) setStatus(`Calling API: ${requestUrl}`);
+    const xmlText = await getText(requestUrl, "application/xml", { signal: filters.signal });
+    return normalizeHistoricalDataExportXml(xmlText, deviceId, requestSpec);
+  });
+  const settled = await runTaskPool(tasks, {
+    concurrency: 8,
+    signal: filters.signal,
+    onProgress: options.onProgress,
+  });
+  const fulfilled = settled.filter((item) => item.status === "fulfilled");
+  if (!fulfilled.length) {
+    throw new Error("All historical value requests failed for the selected device.");
+  }
+  return fulfilled
+    .flatMap((item) => item.value)
+    .sort((left, right) =>
+      compareTextValues(left.Timestamp, right.Timestamp) ||
+      compareTextValues(left.Value, right.Value) ||
+      compareTextValues(left.Type, right.Type)
+    );
+}
+
+function buildHistoricalDataExportRequestSpecs(valueDescriptions) {
+  const seen = new Set();
+  return (Array.isArray(valueDescriptions) ? valueDescriptions : []).flatMap((description) => {
+    const queryValue = String(description?.value || "").trim();
+    const phase = String(description?.type || "").trim() || null;
+    if (!queryValue) return [];
+    const key = `${queryValue.toUpperCase()}|${String(phase || "").toUpperCase()}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{
+      queryValue,
+      phase,
+      value: queryValue,
+      type: String(description?.type || "").trim(),
+      typeName: String(description?.typeName || "").trim(),
+      valueName: String(description?.valueName || "").trim(),
+      unit: String(description?.unit || "").trim(),
+    }];
+  });
+}
+
+function normalizeHistoricalDataExportXml(xmlText, deviceId, requestSpec) {
+  if (!xmlText || !xmlText.trim()) return [];
+  const xml = new DOMParser().parseFromString(xmlText, "application/xml");
+  if (xml.querySelector("parsererror")) {
+    throw new Error("Historical value response is not valid XML.");
+  }
+  const valueType = xml.querySelector("valuelist > valueType");
+  const value = valueType?.querySelector("value")?.textContent?.trim() || requestSpec.value;
+  const type = valueType?.querySelector("type")?.textContent?.trim() || requestSpec.type;
+  const typeName = valueType?.querySelector("typeName")?.textContent?.trim() || requestSpec.typeName;
+  const valueName = valueType?.querySelector("valueName")?.textContent?.trim() || requestSpec.valueName;
+  const unit = valueType?.querySelector("unit")?.textContent?.trim() || requestSpec.unit;
+  return Array.from(xml.querySelectorAll("valuelist > values")).map((node) => {
+    const startTimeNs = node.querySelector("startTime")?.textContent?.trim() || "";
+    const timestamp = nanoEpochToIso(startTimeNs) || startTimeNs;
+    const minimum = roundTo2Decimals(readXmlNodeText(node, ["min"]));
+    const maximum = roundTo2Decimals(readXmlNodeText(node, ["max"]));
+    const averageRaw = readXmlNodeText(node, ["avg", "average", "mean", "value"]);
+    return {
+      _capturedAt: timestamp,
+      Timestamp: formatTimestamp(timestamp),
+      Device: getDeviceDisplayName(deviceId),
+      Value: value,
+      Type: type,
+      "Type Name": typeName,
+      "Value Name": valueName,
+      Unit: unit,
+      Minimum: minimum,
+      Average: roundTo2Decimals(averageRaw) || deriveAverageFromBounds(minimum, maximum),
+      Maximum: maximum,
+    };
+  });
 }
 
 async function fetchReportRows(projectName, deviceIds, filters) {
@@ -5457,7 +5912,7 @@ function buildHistoryUrl(projectName, deviceId, filters, nominalOptions = null) 
     if (phase !== null && phase !== undefined && String(phase).trim()) {
       params.set("type", phase);
     }
-    params.set("timebase", String(API_CONFIG.nominalValueTimebase));
+    params.set("timebase", String(filters.timebase || API_CONFIG.nominalValueTimebase));
     params.set("start", windowQuery.start);
     params.set("end", windowQuery.end);
     params.set("aggregate", "true");

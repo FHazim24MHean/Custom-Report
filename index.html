@@ -65,6 +65,17 @@
         <select id="typeSelect" class="input-control">
           <option value="histvalues">Historical Values</option>
           <option value="hist-events">Historical Events</option>
+          <option value="data-export">Historical Data Export</option>
+        </select>
+      </div>
+
+      <div id="dataExportResolutionField" class="field-group hidden">
+        <label class="field-label" for="dataExportResolutionSelect">Data Resolution</label>
+        <select id="dataExportResolutionSelect" class="input-control">
+          <option value="auto">Automatic</option>
+          <option value="900">15 Minutes</option>
+          <option value="3600">Hourly</option>
+          <option value="86400">Daily</option>
         </select>
       </div>
 
@@ -210,7 +221,7 @@
               <div>
                 <p class="analytics-eyebrow">Historical statistics</p>
                 <h3>Device Parameter Trends</h3>
-                <p class="config-copy">Monthly statistics and latest-month comparison from the generated GridVis report range.</p>
+                <p class="config-copy">Monthly statistics from the generated report, with selectable day, month, or year comparisons.</p>
               </div>
               <div class="analytics-trend-controls">
                 <label class="field-group" for="analyticsDeviceSelect">
@@ -237,10 +248,29 @@
               <article class="analytics-chart-card">
                 <div class="analytics-chart-title">
                   <div>
-                    <span>Monthly Comparison</span>
-                    <strong id="analyticsMonthlyChartTitle">Latest month vs previous month</strong>
+                    <span>Period Comparison</span>
+                    <strong id="analyticsMonthlyChartTitle">Choose two periods</strong>
                   </div>
                   <div id="analyticsMonthlyLegend" class="analytics-chart-legend"></div>
+                </div>
+                <div class="analytics-comparison-controls">
+                  <label class="field-group" for="analyticsComparisonGranularitySelect">
+                    <span class="field-label">Compare By</span>
+                    <select id="analyticsComparisonGranularitySelect" class="input-control">
+                      <option value="day">Day</option>
+                      <option value="month" selected>Month</option>
+                      <option value="year">Year</option>
+                    </select>
+                  </label>
+                  <label class="field-group" for="analyticsPrimaryPeriodInput">
+                    <span id="analyticsPrimaryPeriodLabel" class="field-label">Primary Month</span>
+                    <input id="analyticsPrimaryPeriodInput" class="input-control" type="month">
+                  </label>
+                  <label class="field-group" for="analyticsComparisonPeriodInput">
+                    <span id="analyticsComparisonPeriodLabel" class="field-label">Compare With</span>
+                    <input id="analyticsComparisonPeriodInput" class="input-control" type="month">
+                  </label>
+                  <button id="loadAnalyticsComparisonButton" class="secondary-button analytics-comparison-load" type="button">Load Comparison</button>
                 </div>
                 <div id="analyticsMonthlyChart" class="analytics-chart" aria-live="polite"></div>
               </article>

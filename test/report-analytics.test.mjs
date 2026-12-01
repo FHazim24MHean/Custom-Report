@@ -7,9 +7,12 @@ import {
   buildDeviceRankings,
   buildHourlyLoadProfile,
   buildParameterTrend,
+  buildPeriodComparison,
   buildPowerQualityTimeline,
   buildScopeKey,
   getAnalyticsScopeOptions,
+  getComparisonPeriodBounds,
+  getDefaultComparisonPeriods,
   getRowStatus,
 } from "../js/domain/report-analytics.mjs";
 
@@ -104,6 +107,61 @@ test("returns empty trend points when parameter data is unavailable", () => {
   assert.equal(trend.sampleCount, 0);
   assert.equal(trend.annual.points.length, 12);
   assert.equal(trend.monthlyComparison.current, null);
+});
+
+test("compares selected days using hourly buckets", () => {
+  const comparison = buildPeriodComparison([
+    { capturedAt: "2026-11-10 01:15:00", value: 10 },
+    { capturedAt: "2026-11-10 01:45:00", value: 20 },
+    { capturedAt: "2026-11-03 01:30:00", value: 30 },
+  ], {
+    granularity: "day",
+    primaryPeriod: "2026-11-10",
+    comparisonPeriod: "2026-11-03",
+  });
+
+  assert.equal(comparison.xLabels.length, 24);
+  assert.equal(comparison.primary.points[1].average, 15);
+  assert.equal(comparison.comparison.points[1].average, 30);
+});
+
+test("compares selected months and years with matching bucket shapes", () => {
+  const samples = [
+    { capturedAt: "2025-02-14 12:00:00", value: 40 },
+    { capturedAt: "2026-02-14 12:00:00", value: 60 },
+    { capturedAt: "2026-08-01 12:00:00", value: 80 },
+  ];
+  const monthComparison = buildPeriodComparison(samples, {
+    granularity: "month",
+    primaryPeriod: "2026-02",
+    comparisonPeriod: "2025-02",
+  });
+  const yearComparison = buildPeriodComparison(samples, {
+    granularity: "year",
+    primaryPeriod: "2026",
+    comparisonPeriod: "2025",
+  });
+
+  assert.equal(monthComparison.primary.points[13].average, 60);
+  assert.equal(monthComparison.comparison.points[13].average, 40);
+  assert.equal(yearComparison.primary.points[1].average, 60);
+  assert.equal(yearComparison.primary.points[7].average, 80);
+  assert.equal(yearComparison.comparison.points[1].average, 40);
+});
+
+test("builds comparison bounds and defaults", () => {
+  assert.deepEqual(getComparisonPeriodBounds("month", "2024-02"), {
+    startDate: "2024-02-01",
+    endDate: "2024-02-29",
+  });
+  assert.deepEqual(getComparisonPeriodBounds("year", "2026"), {
+    startDate: "2026-01-01",
+    endDate: "2026-12-31",
+  });
+  assert.deepEqual(
+    getDefaultComparisonPeriods([{ capturedAt: "2026-01-15 00:00:00", value: 1 }], "month"),
+    { primaryPeriod: "2026-01", comparisonPeriod: "2025-12" }
+  );
 });
 
 test("builds a daily compliance heatmap and ranks worst devices first", () => {

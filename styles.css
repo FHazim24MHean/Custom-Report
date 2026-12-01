@@ -699,6 +699,23 @@ h1 {
   box-shadow: 0 10px 24px rgba(15, 73, 67, 0.06);
 }
 
+.analytics-comparison-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: 8px;
+  align-items: end;
+  margin: 12px 0 4px;
+  padding: 10px;
+  border: 1px solid #d8e4e2;
+  border-radius: 10px;
+  background: #f8fbfb;
+}
+
+.analytics-comparison-load {
+  min-height: 42px;
+  white-space: nowrap;
+}
+
 .analytics-chart-title {
   display: flex;
   justify-content: space-between;
@@ -2007,6 +2024,10 @@ h1 {
   .analytics-insight-grid {
     grid-template-columns: 1fr;
     width: 100%;
+  }
+
+  .analytics-comparison-controls {
+    grid-template-columns: 1fr;
   }
 
   .analytics-status-legend,

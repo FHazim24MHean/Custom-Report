@@ -10,6 +10,7 @@ The production service always listens on TCP port `8081`.
 - HT/LV device and transformer mappings
 - Per-device compliance thresholds
 - Historical value and power-quality event reports
+- On-demand historical data export for one device and a selected date range
 - Group-filtered compliance and metric-health analytics
 - In-memory energy and estimated-billing analytics
 - Per-project tariff, AFA, and Time of Use configuration
@@ -115,7 +116,13 @@ GridVis requests are concurrency-limited and transient GET failures are retried.
 
 Generate a historical values report, then open the **Analytics** result tab. The analytics view uses the current in-memory report and can be filtered to any Substation or Main Intake included in that report. It summarizes device count, compliant and failed reading rows, amber threshold warnings, power-quality events, and per-parameter health.
 
-Analytics does not make additional GridVis requests or persist measurement history in the JSON configuration store.
+The period comparison can compare any two days, months, or years for the selected device and parameter. **Load Comparison** requests only those selected periods from GridVis; day comparisons use hourly aggregates, while month and year comparisons use daily aggregates. These responses are cached only for the current browser report session and are not written to the JSON configuration store.
+
+## Historical Data Export
+
+Choose **Historical Data Export** as the report type, select exactly one device and a date range, then load the export data. The app discovers the value types exposed by that device and requests their historical minimum, average, and maximum values from GridVis. Results use a long table with one row per timestamp and value type and can be downloaded through the existing CSV, Excel, or PDF export controls.
+
+Resolution can be selected explicitly as 15 minutes, hourly, or daily. **Automatic** uses 15-minute data for up to 2 days, hourly data for up to 45 days, and daily data for longer ranges. Historical export data remains in browser memory only.
 
 ## Billing Analytics
 
@@ -164,7 +171,7 @@ The deep endpoint returns HTTP `503` when configuration cannot be read or GridVi
 Build on 64-bit Windows with Node.js and npm installed:
 
 ```powershell
-node .\service\build-service-package.js --version 1.3.3 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
+node .\service\build-service-package.js --version 1.3.4 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
 ```
 
 The generated package contains Node.js, the application, export libraries, WinSW, and installer scripts. The target host does not need Node.js, npm, SQL, or internet access.
