@@ -124,6 +124,8 @@ Generate a historical values report, then open the **Analytics** result tab. The
 
 The period comparison can compare any two days, months, or years for the selected device and parameter. **Load Comparison** requests only those selected periods from GridVis; day comparisons use hourly aggregates, while month and year comparisons use daily aggregates. These responses are cached only for the current browser report session and are not written to the JSON configuration store.
 
+Transformer temperature and pressure from mapped Modbus or Virtual Device `UserDefined` values appear in the analytics parameter selector when the selected device exposes data. Their chart units come from the GridVis value description, and they use the same annual and selectable period-comparison workflow as electrical parameters.
+
 ## Historical Data Export
 
 Choose **Historical Data Export** as the report type, select exactly one device and a date range, then load the export data. The app discovers the value types exposed by that device and requests their historical minimum, average, and maximum values from GridVis. Results use a long table with one row per timestamp and value type and can be downloaded through the existing CSV, Excel, or PDF export controls.
@@ -179,7 +181,7 @@ The deep endpoint returns HTTP `503` when configuration cannot be read or GridVi
 Build on 64-bit Windows with Node.js and npm installed:
 
 ```powershell
-node .\service\build-service-package.js --version 1.3.5 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
+node .\service\build-service-package.js --version 1.3.6 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
 ```
 
 The generated package contains Node.js, the application, export libraries, WinSW, and installer scripts. The target host does not need Node.js, npm, SQL, or internet access.

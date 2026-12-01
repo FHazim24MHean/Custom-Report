@@ -76,6 +76,20 @@ const ANALYTICS_TREND_METRICS = [
   { key: "TEMPERATURE_EXTERNAL", label: "External Temperature", unit: "degC", decimals: 2 },
   { key: "TOP_OIL_TEMPERATURE", label: "Top Oil Temperature", unit: "degC", decimals: 2 },
   { key: "WINDING_TEMPERATURE", label: "Winding Temperature", unit: "degC", decimals: 2 },
+  {
+    key: "TX_TEMPERATURE",
+    label: "Transformer Temperature",
+    unit: "degC",
+    unitColumn: "TxTemperatureUnit",
+    decimals: 2,
+  },
+  {
+    key: "TX_PRESSURE",
+    label: "Transformer Pressure",
+    unit: "bar",
+    unitColumn: "TxPressureUnit",
+    decimals: 3,
+  },
 ];
 
 const state = {
@@ -1217,9 +1231,9 @@ function renderAnalyticsTrends() {
   const selectedTable = deviceTables.find(
     (table) => String(table?.deviceId || "") === state.analyticsDeviceId
   );
-  const availableMetrics = ANALYTICS_TREND_METRICS.filter(
-    (metric) => getAnalyticsTrendSamples(selectedTable, metric).length > 0
-  );
+  const availableMetrics = ANALYTICS_TREND_METRICS
+    .filter((metric) => getAnalyticsTrendSamples(selectedTable, metric).length > 0)
+    .map((metric) => resolveAnalyticsTrendMetric(selectedTable, metric));
   const validMetricKeys = new Set(availableMetrics.map((metric) => metric.key));
   if (!validMetricKeys.has(state.analyticsMetricKey)) {
     state.analyticsMetricKey = availableMetrics[0]?.key || "";
@@ -1331,6 +1345,16 @@ function getAnalyticsTrendSamples(deviceTable, metric) {
       };
     })
     .filter((sample) => sample.capturedAt && Number.isFinite(sample.value));
+}
+
+function resolveAnalyticsTrendMetric(deviceTable, metric) {
+  const unitColumn = String(metric?.unitColumn || "").trim();
+  if (!unitColumn) return metric;
+  const sourceRow = (Array.isArray(deviceTable?.rows) ? deviceTable.rows : []).find((row) =>
+    String(row?.[unitColumn] || "").trim()
+  );
+  const sourceUnit = String(sourceRow?.[unitColumn] || "").trim();
+  return sourceUnit ? { ...metric, unit: sourceUnit } : metric;
 }
 
 function resetAnalyticsComparisonPeriods() {
