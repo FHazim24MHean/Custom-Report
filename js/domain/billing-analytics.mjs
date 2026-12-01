@@ -73,6 +73,13 @@ export function normalizeTariff(input = {}) {
   };
 }
 
+export function selectBillingTimebase(dayCount) {
+  const days = Math.max(1, Number(dayCount) || 1);
+  if (days <= 45) return 900;
+  if (days <= 370) return 3600;
+  return 86400;
+}
+
 function summarizeMeter(meter, tariff) {
   const readings = (Array.isArray(meter?.readings) ? meter.readings : [])
     .map(normalizeReading)
@@ -98,7 +105,7 @@ function summarizeMeter(meter, tariff) {
   const exportedKwh = exportedWh / 1000;
   const maxDemandKw = max(
     readings
-      .map((reading) => reading.activePowerMaxW)
+      .map((reading) => reading.activePowerDemandW)
       .filter(Number.isFinite)
       .map((value) => Math.max(0, value) / 1000)
   );
@@ -142,13 +149,36 @@ function summarizeMeter(meter, tariff) {
 function normalizeReading(reading = {}) {
   return {
     timestamp: parseTimestamp(reading?.capturedAt),
-    importMinWh: finiteNumber(reading?.importMinWh),
-    importMaxWh: finiteNumber(reading?.importMaxWh),
-    exportMinWh: finiteNumber(reading?.exportMinWh),
-    exportMaxWh: finiteNumber(reading?.exportMaxWh),
-    activePowerMaxW: finiteNumber(reading?.activePowerMaxW),
+    importMinWh: convertEnergyToWh(reading?.importMinWh, reading?.importEnergyUnit),
+    importMaxWh: convertEnergyToWh(reading?.importMaxWh, reading?.importEnergyUnit),
+    exportMinWh: convertEnergyToWh(reading?.exportMinWh, reading?.exportEnergyUnit),
+    exportMaxWh: convertEnergyToWh(reading?.exportMaxWh, reading?.exportEnergyUnit),
+    activePowerDemandW: convertPowerToW(
+      reading?.activePowerDemandW ?? reading?.activePowerMaxW,
+      reading?.activePowerUnit
+    ),
     powerFactor: finiteNumber(reading?.powerFactor),
   };
+}
+
+export function convertEnergyToWh(value, unit = "Wh") {
+  const numeric = finiteNumber(value);
+  if (!Number.isFinite(numeric)) return Number.NaN;
+  return numeric * unitScale(unit, { WH: 1, KWH: 1000, MWH: 1000000 }, 1);
+}
+
+export function convertPowerToW(value, unit = "W") {
+  const numeric = finiteNumber(value);
+  if (!Number.isFinite(numeric)) return Number.NaN;
+  return numeric * unitScale(unit, { W: 1, KW: 1000, MW: 1000000 }, 1);
+}
+
+function unitScale(unit, scales, fallback) {
+  const key = String(unit || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s·⋅._-]/g, "");
+  return scales[key] ?? fallback;
 }
 
 function positiveIntervalDelta(minimum, maximum) {

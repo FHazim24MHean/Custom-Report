@@ -21,7 +21,7 @@ import {
   getComparisonPeriodBounds,
   getDefaultComparisonPeriods,
 } from "/js/domain/report-analytics.mjs";
-import { buildBillingAnalytics } from "/js/domain/billing-analytics.mjs";
+import { buildBillingAnalytics, selectBillingTimebase } from "/js/domain/billing-analytics.mjs";
 import { filterColumnGroups, getColumnsWithData } from "/js/domain/table-columns.mjs";
 import { buildUserDefinedReportRequestSpecs } from "/js/domain/value-description-aliases.mjs";
 import {
@@ -30,6 +30,11 @@ import {
   normalizeReportDeviceGroupFilter,
 } from "/js/domain/report-device-filter.mjs";
 import { appendGridVisEventTypes } from "/js/domain/gridvis-event-types.mjs";
+import {
+  calculateRetainedVoltagePercent,
+  isPowerQualityEvent,
+  normalizeGridVisEvents,
+} from "/js/domain/gridvis-pq-events.mjs";
 import { buildCalendarTimeWindowQuery } from "/js/domain/report-time-ranges.mjs";
 
 import {
@@ -53,6 +58,7 @@ import {
   SUBSTATION_VOLTAGE_CONTEXT,
   TRANSFORMER_MAPPING_STORAGE_KEY,
   VOLTAGE_CLASS_TOLERANCES,
+  VOLTAGE_CLASS_NOMINALS,
   VOLTAGE_CLASS_VALUES,
 } from "/js/config/report-config.mjs";
 
@@ -120,6 +126,9 @@ const state = {
   },
   latestBillingSummary: null,
   latestBillingRows: [],
+  latestBillingReadings: [],
+  billingDataTimebase: null,
+  billingDataError: "",
   activeConfigModule: "devices",
   configDeviceSearch: "",
   substationDeviceSearch: "",
@@ -1896,7 +1905,7 @@ function getEffectiveBillingTariff(projectName) {
   return {
     currency: config.currency,
     useTou: config.useTou,
-    touDataAvailable: API_CONFIG.nominalValueTimebase < 86400,
+    touDataAvailable: Number(state.billingDataTimebase) > 0 && Number(state.billingDataTimebase) <= 900,
     energyRate: config.flatEnergyRate,
     peakEnergyRate: config.peakEnergyRate,
     offPeakEnergyRate: config.offPeakEnergyRate,
@@ -1929,6 +1938,8 @@ function applyEffectiveBillingTariffToInputs(projectName) {
 }
 
 function buildBillingMeterSeries() {
+  const intervalRowsByDevice = buildBillingRowsByDevice(state.latestBillingReadings);
+  const useIntervalRows = intervalRowsByDevice.size > 0;
   return (Array.isArray(state.latestDeviceTables) ? state.latestDeviceTables : []).map((deviceTable) => {
     const deviceId = String(deviceTable?.deviceId || "");
     const mainIntake = isDeviceAssignedToMainIntake(deviceId);
@@ -1941,17 +1952,50 @@ function buildBillingMeterSeries() {
       deviceName: String(deviceTable?.label || getDeviceDisplayName(deviceId)),
       groupType,
       groupName: groupName || "Unassigned",
-      readings: (Array.isArray(deviceTable?.rows) ? deviceTable.rows : []).map((row) => ({
-        capturedAt: row?._capturedAt,
-        importMinWh: parseNumericValue(row?.ACTIVE_ENERGY_CONSUMED_Min),
-        importMaxWh: parseNumericValue(row?.ACTIVE_ENERGY_CONSUMED_Max),
-        exportMinWh: parseNumericValue(row?.ACTIVE_ENERGY_SUPPLIED_Min),
-        exportMaxWh: parseNumericValue(row?.ACTIVE_ENERGY_SUPPLIED_Max),
-        activePowerMaxW: parseNumericValue(row?.POWER_ACTIVE_SUM_Max),
-        powerFactor: parseNumericValue(row?.POWER_FACTOR),
-      })),
+      readings: (
+        useIntervalRows
+          ? intervalRowsByDevice.get(deviceId) || []
+          : Array.isArray(deviceTable?.rows) ? deviceTable.rows : []
+      ).map((row) => {
+        const metrics = { ...row, ...buildDerivedNominalMetrics(row) };
+        return {
+          capturedAt: row?._capturedAt,
+          importMinWh: parseNumericValue(metrics?.ACTIVE_ENERGY_CONSUMED_Min),
+          importMaxWh: parseNumericValue(metrics?.ACTIVE_ENERGY_CONSUMED_Max),
+          importEnergyUnit: metrics?.ActiveEnergyConsumedUnit,
+          exportMinWh: parseNumericValue(metrics?.ACTIVE_ENERGY_SUPPLIED_Min),
+          exportMaxWh: parseNumericValue(metrics?.ACTIVE_ENERGY_SUPPLIED_Max),
+          exportEnergyUnit: metrics?.ActiveEnergySuppliedUnit,
+          activePowerDemandW: parseNumericValue(
+            useIntervalRows ? metrics?.POWER_ACTIVE_SUM : metrics?.POWER_ACTIVE_SUM_Max
+          ),
+          activePowerUnit: metrics?.PowerActiveSumUnit,
+          powerFactor: parseNumericValue(metrics?.POWER_FACTOR),
+        };
+      }),
     };
   });
+}
+
+function buildBillingRowsByDevice(readings) {
+  const byDevice = new Map();
+  (Array.isArray(readings) ? readings : []).forEach((reading) => {
+    const deviceId = String(reading?.deviceId || "");
+    const capturedAt = String(reading?.capturedAt || "");
+    if (!deviceId || !capturedAt) return;
+    if (!byDevice.has(deviceId)) byDevice.set(deviceId, new Map());
+    const byTimestamp = byDevice.get(deviceId);
+    if (!byTimestamp.has(capturedAt)) byTimestamp.set(capturedAt, { _capturedAt: capturedAt });
+    Object.assign(byTimestamp.get(capturedAt), reading.metrics || {});
+  });
+  return new Map(
+    Array.from(byDevice.entries()).map(([deviceId, byTimestamp]) => [
+      deviceId,
+      Array.from(byTimestamp.values()).sort(
+        (left, right) => new Date(left._capturedAt).getTime() - new Date(right._capturedAt).getTime()
+      ),
+    ])
+  );
 }
 
 function renderBillingAnalytics() {
@@ -1959,7 +2003,10 @@ function renderBillingAnalytics() {
   const summary = buildBillingAnalytics(buildBillingMeterSeries(), state.billingTariff);
   state.latestBillingSummary = summary;
   state.latestBillingRows = summary.rows;
-  billingContext.textContent = `${state.reportSession?.projectLabel || getProjectDisplayName(state.projectName)} | ${state.reportSession?.rangeLabel || getSelectedRangeLabel()} | ${summary.tariff.sourceLabel} | Estimated values are not stored`;
+  const billingResolution = state.billingDataTimebase
+    ? `${formatTimebaseLabel(state.billingDataTimebase)} GridVis intervals`
+    : "report aggregate fallback";
+  billingContext.textContent = `${state.reportSession?.projectLabel || getProjectDisplayName(state.projectName)} | ${state.reportSession?.rangeLabel || getSelectedRangeLabel()} | ${summary.tariff.sourceLabel} | ${billingResolution} | Estimated values are not stored`;
   renderBillingKpis(summary);
   renderBillingTable(summary);
 
@@ -1973,11 +2020,14 @@ function renderBillingAnalytics() {
     summary.tariff.demandRate === 0 &&
     summary.tariff.fixedCharge === 0 &&
     summary.tariff.afaRate === 0;
+  const sourceWarning = state.billingDataError
+    ? ` Billing data warning: ${state.billingDataError}`
+    : "";
   billingAvailabilityMessage.textContent = summary.touBreakdownUnavailable
-    ? "ToU rules are saved, but the current GridVis report uses 24-hour aggregates. Peak/off-peak energy charges are withheld until interval readings are available."
+    ? `ToU rules require 15-minute GridVis intervals. The selected range uses ${billingResolution}, so peak/off-peak charges are withheld.${sourceWarning}`
     : zeroTariff
-      ? `${unavailableText} Enter tariff rates and recalculate to estimate charges.`
-      : unavailableText;
+      ? `${unavailableText} Enter tariff rates and recalculate to estimate charges.${sourceWarning}`
+      : `${unavailableText}${sourceWarning}`;
   billingAvailabilityMessage.classList.toggle("warning", summary.unavailableMeterCount > 0 || summary.touBreakdownUnavailable);
 }
 
@@ -4865,6 +4915,11 @@ function getVoltageToleranceForClass(voltageClass) {
   return VOLTAGE_CLASS_TOLERANCES[normalizedClass] || VOLTAGE_CLASS_TOLERANCES[DEFAULT_VOLTAGE_CLASS];
 }
 
+function getNominalVoltageForDevice(deviceId) {
+  const voltageClass = normalizeVoltageClass(getDeviceVoltageClass(deviceId));
+  return VOLTAGE_CLASS_NOMINALS[voltageClass] || VOLTAGE_CLASS_NOMINALS[DEFAULT_VOLTAGE_CLASS];
+}
+
 function getVoltageClassLegendRows() {
   return VOLTAGE_CLASS_VALUES.map((voltageClass) => ({
     metric: `Voltage (${voltageClass} class)`,
@@ -5189,6 +5244,9 @@ async function onGenerateReport() {
   state.reportSession = null;
   state.latestBillingSummary = null;
   state.latestBillingRows = [];
+  state.latestBillingReadings = [];
+  state.billingDataTimebase = null;
+  state.billingDataError = "";
   state.analyticsComparisonCache.clear();
   resetAnalyticsComparisonPeriods();
   renderResultWorkspace();
@@ -5210,7 +5268,7 @@ async function onGenerateReport() {
       ...filters,
       onProgress: createReportFetchProgressHandler({
         start: 3,
-        end: includesPowerQualityStage ? 72 : 94,
+        end: includesPowerQualityStage ? 60 : 94,
         label: filters.type === "hist-events" ? "Loading event history" : "Loading meter readings",
         discoveryExpected: filters.type !== "hist-events",
       }),
@@ -5228,8 +5286,8 @@ async function onGenerateReport() {
             ...filters,
             type: "hist-events",
             onProgress: createReportFetchProgressHandler({
-              start: 72,
-              end: 94,
+              start: 60,
+              end: 76,
               label: "Loading power-quality events",
               discoveryExpected: false,
             }),
@@ -5249,6 +5307,32 @@ async function onGenerateReport() {
       state.latestApiUrls = nominalApiUrls;
     }
 
+    if (filters.type !== "hist-events") {
+      try {
+        const billingResult = await fetchBillingIntervalReadings(
+          state.projectName,
+          selectedDeviceIds,
+          filters,
+          {
+            onProgress: createReportFetchProgressHandler({
+              start: 76,
+              end: 94,
+              label: "Loading billing intervals",
+              discoveryExpected: false,
+            }),
+          }
+        );
+        state.latestBillingReadings = billingResult.readings;
+        state.billingDataTimebase = billingResult.timebase;
+        state.billingDataError = billingResult.warning;
+        state.latestApiUrls.push(...billingResult.urls);
+      } catch (error) {
+        if (error?.name === "AbortError") throw error;
+        state.billingDataError = error.message;
+        console.warn("Billing interval fetch failed; using report aggregates:", error);
+      }
+    }
+
     updateReportProgress(96, "Building report", "Calculating compliance and formatting tables");
     const table = buildDeviceMetricsTable(readings, selectedDeviceIds);
     renderDeviceTables(table.deviceTables, table.columns, table.columnGroups);
@@ -5264,6 +5348,7 @@ async function onGenerateReport() {
       endDate: filters.endDate || "",
       deviceIds: selectedDeviceIds,
       generatedAt: new Date().toISOString(),
+      billingTimebase: state.billingDataTimebase,
     };
     state.activeResultTab = "data";
     if (filters.type !== "hist-events") {
@@ -5281,8 +5366,14 @@ async function onGenerateReport() {
           : state.latestPowerQualityRows.length
             ? ` | PQ Events: ${state.latestPowerQualityRows.length}`
             : " | PQ Events: 0";
+    const billingHint =
+      filters.type === "hist-events"
+        ? ""
+        : state.latestBillingReadings.length
+          ? ` | Billing: ${formatTimebaseLabel(state.billingDataTimebase)}`
+          : " | Billing: report aggregates";
     setStatus(
-      `Report generated. Devices: ${table.deviceCount} | Readings: ${table.readingCount}${powerQualityHint}${urlHint}`
+      `Report generated. Devices: ${table.deviceCount} | Readings: ${table.readingCount}${powerQualityHint}${billingHint}${urlHint}`
     );
     completeReportProgress(
       `${table.deviceCount} device(s), ${table.readingCount} reading(s) processed`
@@ -5299,6 +5390,9 @@ async function onGenerateReport() {
     state.reportSession = null;
     state.latestBillingSummary = null;
     state.latestBillingRows = [];
+    state.latestBillingReadings = [];
+    state.billingDataTimebase = null;
+    state.billingDataError = "";
     renderResultWorkspace();
     const urlHint = state.latestApiUrls[0] ? ` | URL: ${state.latestApiUrls[0]}` : "";
     setStatus(`Report request failed. ${error.message}${urlHint}`, true);
@@ -5319,6 +5413,9 @@ async function generateHistoricalDataExport() {
   state.reportSession = null;
   state.latestBillingSummary = null;
   state.latestBillingRows = [];
+  state.latestBillingReadings = [];
+  state.billingDataTimebase = null;
+  state.billingDataError = "";
   state.analyticsComparisonCache.clear();
   resetAnalyticsComparisonPeriods();
   renderResultWorkspace();
@@ -5526,6 +5623,96 @@ function normalizeHistoricalDataExportXml(xmlText, deviceId, requestSpec) {
       Maximum: maximum,
     };
   });
+}
+
+async function fetchBillingIntervalReadings(projectName, deviceIds, filters, options = {}) {
+  const timebase = resolveBillingTimebase();
+  const descriptionsByDevice = await fetchDeviceValueDescriptionsForDevices(
+    projectName,
+    deviceIds,
+    { signal: filters.signal }
+  );
+  const urls = [];
+  const tasks = [];
+
+  deviceIds.forEach((deviceId) => {
+    const requestSpecs = selectBillingRequestSpecs(
+      buildNominalRequestSpecsForDevice(
+        descriptionsByDevice.get(String(deviceId)) || [],
+        { fallbackToLegacyExtraMetrics: false }
+      )
+    );
+    requestSpecs.forEach((requestSpec) => {
+      tasks.push(async () => {
+        const requestUrl = buildHistoryUrl(
+          projectName,
+          deviceId,
+          { ...filters, type: "histvalues", timebase },
+          { metric: requestSpec.queryValue, phase: requestSpec.phase }
+        );
+        urls.push(requestUrl);
+        const xmlText = await getText(requestUrl, "application/xml", { signal: filters.signal });
+        return normalizeNominalValueXml(
+          xmlText,
+          deviceId,
+          requestSpec.metricName,
+          requestSpec.phase
+        );
+      });
+    });
+  });
+
+  if (!tasks.length) {
+    throw new Error("Selected devices expose no billing energy or demand parameters.");
+  }
+
+  const settled = await runTaskPool(tasks, {
+    concurrency: 8,
+    signal: filters.signal,
+    onProgress: ({ completed, total }) =>
+      options.onProgress?.({ phase: "data", completed, total }),
+  });
+  const readings = settled
+    .filter((item) => item.status === "fulfilled")
+    .flatMap((item) => item.value);
+  if (!readings.length) {
+    throw new Error("GridVis returned no interval billing data.");
+  }
+  const hasImportedEnergy = readings.some((reading) =>
+    Number.isFinite(parseNumericValue(reading?.metrics?.ACTIVE_ENERGY_CONSUMED_Min)) &&
+    Number.isFinite(parseNumericValue(reading?.metrics?.ACTIVE_ENERGY_CONSUMED_Max))
+  );
+  if (!hasImportedEnergy) {
+    throw new Error("GridVis returned no imported-energy intervals; using report aggregates.");
+  }
+  const failedRequests = settled.filter((item) => item.status === "rejected").length;
+  return {
+    readings,
+    timebase,
+    urls,
+    warning: failedRequests
+      ? `${failedRequests} interval billing request(s) failed; affected meters may be unavailable.`
+      : "",
+  };
+}
+
+function selectBillingRequestSpecs(requestSpecs) {
+  const billingMetrics = new Set([
+    "ACTIVE_ENERGY_CONSUMED",
+    "ACTIVE_ENERGY_SUPPLIED",
+    "POWER_ACTIVE_SUM",
+    "POWER_FACTOR",
+    "POWER_APPARENT_SUM",
+  ]);
+  return dedupeNominalRequestSpecs(
+    (Array.isArray(requestSpecs) ? requestSpecs : []).filter((requestSpec) =>
+      billingMetrics.has(String(requestSpec?.metricName || "").trim().toUpperCase())
+    )
+  );
+}
+
+function resolveBillingTimebase() {
+  return selectBillingTimebase(estimateSelectedRangeDays());
 }
 
 async function fetchReportRows(projectName, deviceIds, filters) {
@@ -6059,160 +6246,7 @@ function roundTo2Decimals(value) {
 }
 
 function normalizeHistoricalEvents(payload, defaultDeviceId) {
-  const list = Array.isArray(payload)
-    ? payload
-    : payload?.events || payload?.data || payload?.items || [];
-
-  const readings = [];
-  list.forEach((item) => {
-    const deviceId = String(
-      item?.devid ??
-        item?.deviceId ??
-        item?.deviceID ??
-        item?.device_id ??
-        item?.id ??
-        defaultDeviceId ??
-        ""
-    );
-    const capturedAt =
-      pickFirstDefinedValue(item, [
-        "capturedAt",
-        "timestamp",
-        "time",
-        "date",
-        "eventTime",
-        "ts",
-        "event.timestamp",
-        "event.time",
-      ]) ?? "";
-    const eventText =
-      pickFirstDefinedValue(item, [
-        "event",
-        "eventName",
-        "name",
-        "description",
-        "message",
-        "status",
-        "value",
-        "event.name",
-        "event.description",
-        "details",
-      ]) ?? "";
-    const eventType =
-      pickFirstDefinedValue(item, [
-        "eventType",
-        "type",
-        "event.type",
-        "event.eventType",
-      ]) ?? eventText;
-    const phase = pickFirstDefinedValue(item, [
-      "phase",
-      "phaseName",
-      "line",
-      "channel",
-      "event.phase",
-    ]);
-    const durationMs = pickFirstDefinedValue(item, [
-      "durationMs",
-      "duration",
-      "eventDuration",
-      "event.durationMs",
-      "event.duration",
-    ]);
-    const minVoltage = pickFirstDefinedValue(item, [
-      "minVoltage",
-      "minimumVoltage",
-      "min",
-      "low",
-      "lowestVoltage",
-      "event.minVoltage",
-      "metrics.minVoltage",
-    ]);
-    const maxVoltage = pickFirstDefinedValue(item, [
-      "maxVoltage",
-      "maximumVoltage",
-      "max",
-      "high",
-      "highestVoltage",
-      "event.maxVoltage",
-      "metrics.maxVoltage",
-    ]);
-    const voltageSag = pickFirstDefinedValue(item, [
-      "voltageSag",
-      "sag",
-      "sagPct",
-      "sagPercent",
-      "sagPercentage",
-      "event.voltageSag",
-      "metrics.voltageSag",
-    ]);
-
-    if (!deviceId || !capturedAt) {
-      return;
-    }
-
-    const calculatedSag = calculateVoltageSagPercentage(minVoltage, maxVoltage);
-    readings.push({
-      deviceId,
-      capturedAt: String(capturedAt),
-      metrics: {
-        Event: String(eventText),
-        EventType: String(eventType || eventText || ""),
-        Phase: phase === null || phase === undefined ? "" : String(phase),
-        DurationMs: durationMs === null || durationMs === undefined ? "" : String(durationMs),
-        MinVoltage: minVoltage === null || minVoltage === undefined ? "" : String(minVoltage),
-        MaxVoltage: maxVoltage === null || maxVoltage === undefined ? "" : String(maxVoltage),
-        VoltageSag:
-          voltageSag === null || voltageSag === undefined || String(voltageSag).trim() === ""
-            ? calculatedSag
-            : String(voltageSag),
-      },
-    });
-  });
-
-  return readings;
-}
-
-function pickFirstDefinedValue(source, candidates) {
-  const safeSource = source && typeof source === "object" ? source : null;
-  const safeCandidates = Array.isArray(candidates) ? candidates : [];
-  if (!safeSource) {
-    return "";
-  }
-
-  for (const candidate of safeCandidates) {
-    const value = getNestedValue(safeSource, candidate);
-    if (value !== null && value !== undefined && String(value).trim() !== "") {
-      return value;
-    }
-  }
-  return "";
-}
-
-function getNestedValue(source, path) {
-  const safePath = String(path || "").trim();
-  if (!safePath) {
-    return undefined;
-  }
-  return safePath.split(".").reduce((current, key) => {
-    if (current === null || current === undefined) {
-      return undefined;
-    }
-    return current[key];
-  }, source);
-}
-
-function calculateVoltageSagPercentage(minVoltage, maxVoltage) {
-  const minNumeric = parseNumericValue(minVoltage);
-  const maxNumeric = parseNumericValue(maxVoltage);
-  if (!Number.isFinite(minNumeric) || !Number.isFinite(maxNumeric) || maxNumeric <= 0) {
-    return "";
-  }
-  const sag = ((maxNumeric - minNumeric) / maxNumeric) * 100;
-  if (!Number.isFinite(sag) || sag < 0) {
-    return "";
-  }
-  return sag.toFixed(2);
+  return normalizeGridVisEvents(payload, defaultDeviceId);
 }
 
 function getNominalMetricDefinition(metricName) {
@@ -6516,6 +6550,7 @@ function buildPowerQualityReportRows(readings) {
   const safeReadings = Array.isArray(readings) ? readings : [];
   const includeDate = shouldIncludeDateColumn();
   const rows = safeReadings
+    .filter(isPowerQualityEvent)
     .map((reading) => {
       const capturedAt = formatTimestamp(reading?.capturedAt || "");
       const eventType = String(
@@ -6539,7 +6574,7 @@ function buildPowerQualityReportRows(readings) {
         "Max. Voltage": formatPowerQualityNumber(reading?.metrics?.MaxVoltage, 2),
         "Event Type": eventType,
         Phase: String(reading?.metrics?.Phase || "").trim(),
-        "Voltage Sag": formatPowerQualityPercent(reading?.metrics?.VoltageSag),
+        "Voltage Sag": formatPowerQualityPercent(getPowerQualityRetainedVoltage(reading)),
       };
     })
     .filter(Boolean);
@@ -6551,6 +6586,15 @@ function buildPowerQualityReportRows(readings) {
   );
 
   return rows;
+}
+
+function getPowerQualityRetainedVoltage(reading) {
+  const supplied = parseNumericValue(reading?.metrics?.VoltageSag);
+  if (Number.isFinite(supplied)) return supplied;
+  return calculateRetainedVoltagePercent(
+    reading?.metrics?.MinVoltage,
+    getNominalVoltageForDevice(reading?.deviceId)
+  );
 }
 
 function getDeviceDisplayName(deviceId) {

@@ -112,6 +112,12 @@ It then requests actual historical aggregates from:
 
 GridVis requests are concurrency-limited and transient GET failures are retried. Starting a new report cancels the previous in-progress report.
 
+## Power Quality Events
+
+Normal historical-value reports also request events from `/hist/events` for each selected device. The Power Quality table and analytics include voltage over/under/outage/fast-change, current over, and power failure/recovery events. Operational events such as digital-input, comparator, and tariff changes remain available in the direct **Historical Events** report but are excluded from Power Quality results.
+
+When GridVis does not supply a retained-voltage percentage, the report calculates it as `minimum voltage / configured nominal voltage x 100`. Nominal voltage is resolved from the device voltage class: 33 kV, 11 kV, or 400 V.
+
 ## Analytics
 
 Generate a historical values report, then open the **Analytics** result tab. The analytics view uses the current in-memory report and can be filtered to any Substation or Main Intake included in that report. It summarizes device count, compliant and failed reading rows, amber threshold warnings, power-quality events, and per-parameter health.
@@ -126,9 +132,11 @@ Resolution can be selected explicitly as 15 minutes, hourly, or daily. **Automat
 
 ## Billing Analytics
 
-The **Billing Analytics** result tab uses GridVis `ActiveEnergyConsumed`, `ActiveEnergySupplied`, and `PowerActive` values when the selected meter exposes them. It calculates imported/exported kWh, maximum demand, average power factor, data coverage, AFA adjustments, and estimated charges.
+The **Billing Analytics** result tab uses GridVis `ActiveEnergyConsumed`, `ActiveEnergySupplied`, `PowerActive`, and power-factor values when the selected meter exposes them. GridVis units are normalized before calculating imported/exported kWh, maximum demand, average power factor, data coverage, AFA adjustments, and estimated charges.
 
-Under **Configuration > Billing Configuration**, users can inspect the active tariff list and current AFA returned by the billing application. Each project can use those system values or save a manual report override in the Custom Report JSON store. System mode uses the active flat energy rate, compatible RM/kW demand rates, and current AFA. It does not alter the billing application's database.
+For ranges up to 45 days, billing requests use 15-minute aggregates so Time of Use and interval-average demand can be calculated. Longer ranges use hourly aggregates up to 370 days and daily aggregates beyond that; ToU charges are withheld unless 15-minute data is available. If the interval request fails, flat-rate billing falls back to the normal report aggregates and displays a warning.
+
+Under **Configuration > Billing Configuration**, users set tariff rates, AFA, Time of Use rules, fixed charges, minimum charges, and tax per project. These settings are stored in the Custom Report JSON configuration. No separate billing application or billing database is queried.
 
 Users can still adjust import rate, export credit, demand rate, fixed charge, tax, currency, and AFA for the current generated report. These session edits are not saved. PDF and Excel exports include the effective rate source, tariff assumptions, billing summary, AFA charge, and meter detail.
 
@@ -171,7 +179,7 @@ The deep endpoint returns HTTP `503` when configuration cannot be read or GridVi
 Build on 64-bit Windows with Node.js and npm installed:
 
 ```powershell
-node .\service\build-service-package.js --version 1.3.4 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
+node .\service\build-service-package.js --version 1.3.5 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
 ```
 
 The generated package contains Node.js, the application, export libraries, WinSW, and installer scripts. The target host does not need Node.js, npm, SQL, or internet access.

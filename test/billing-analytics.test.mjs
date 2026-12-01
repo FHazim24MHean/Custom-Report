@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildBillingAnalytics, normalizeTariff } from "../js/domain/billing-analytics.mjs";
+import {
+  buildBillingAnalytics,
+  convertEnergyToWh,
+  convertPowerToW,
+  normalizeTariff,
+  selectBillingTimebase,
+} from "../js/domain/billing-analytics.mjs";
 
 test("calculates interval consumption, demand, export credit, tax, and totals", () => {
   const result = buildBillingAnalytics(
@@ -140,4 +146,46 @@ test("withholds ToU charges when only aggregate GridVis data is available", () =
   assert.equal(result.rows[0].chargeAvailable, false);
   assert.equal(result.rows[0].totalCharge, null);
   assert.equal(result.totalCharge, null);
+});
+
+test("normalizes GridVis kWh and kW units before billing", () => {
+  const result = buildBillingAnalytics([{
+    deviceId: "6",
+    readings: [{
+      capturedAt: "2026-10-05T09:00:00Z",
+      importMinWh: 100,
+      importMaxWh: 125,
+      importEnergyUnit: "kWh",
+      activePowerMaxW: 52,
+      activePowerUnit: "kW",
+    }],
+  }], { energyRate: 0.5, demandRate: 10 });
+
+  assert.equal(result.rows[0].importedKwh, 25);
+  assert.equal(result.rows[0].maxDemandKw, 52);
+  assert.equal(result.rows[0].totalCharge, 532.5);
+});
+
+test("supports common energy and power unit spellings", () => {
+  assert.equal(convertEnergyToWh(2, "MW·h"), 2_000_000);
+  assert.equal(convertEnergyToWh(2, "kW h"), 2_000);
+  assert.equal(convertPowerToW(2, "MW"), 2_000_000);
+});
+
+test("selects billing resolution without requesting excessive long-range data", () => {
+  assert.equal(selectBillingTimebase(31), 900);
+  assert.equal(selectBillingTimebase(184), 3600);
+  assert.equal(selectBillingTimebase(500), 86400);
+});
+
+test("uses interval-average power for maximum demand", () => {
+  const result = buildBillingAnalytics([{
+    deviceId: "7",
+    readings: [
+      { capturedAt: "2026-10-05T09:00:00Z", importMinWh: 0, importMaxWh: 1000, activePowerDemandW: 40_000, activePowerMaxW: 90_000 },
+      { capturedAt: "2026-10-05T09:15:00Z", importMinWh: 1000, importMaxWh: 2000, activePowerDemandW: 52_000, activePowerMaxW: 95_000 },
+    ],
+  }], { demandRate: 10 });
+
+  assert.equal(result.rows[0].maxDemandKw, 52);
 });

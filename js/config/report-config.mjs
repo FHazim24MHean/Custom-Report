@@ -34,6 +34,11 @@ export const VOLTAGE_CLASS_TOLERANCES = {
   "11kV": { min: 10450, max: 11550 },
   "400V": { min: 376.0, max: 440.0 },
 };
+export const VOLTAGE_CLASS_NOMINALS = {
+  "33kV": 33000,
+  "11kV": 11000,
+  "400V": 400,
+};
 export const METRIC_TOLERANCES = {
   // Adjust these compliance limits per metric as needed.
   TOP_OIL_TEMPERATURE: { min: 0.0, max: 90.0 },
