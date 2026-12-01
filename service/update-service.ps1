@@ -16,7 +16,8 @@ foreach ($requiredPath in @(
     (Join-Path $payloadRoot "app\server.js"),
     (Join-Path $payloadRoot "runtime\node.exe"),
     $serviceExecutable,
-    $environmentFile
+    $environmentFile,
+    (Join-Path $PSScriptRoot "hash-password.js")
   )) {
   if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
     throw "Update cannot continue. Missing: $requiredPath"
@@ -38,6 +39,20 @@ $environmentContent = [regex]::Replace($environmentContent, '(?m)^REPORT_USERNAM
 $environmentContent = [regex]::Replace($environmentContent, '(?m)^REPORT_PASSWORD_HASH=.*(?:\r?\n|$)', '')
 if ($environmentContent -ne $previousEnvironmentContent) {
   Write-Utf8FileWithoutBom -Path $environmentFile -Content $environmentContent
+}
+if ($environmentContent -notmatch '(?m)^CONFIG_USERNAME=.+$' -or
+    $environmentContent -notmatch '(?m)^CONFIG_PASSWORD_HASH=scrypt:[a-f0-9]{32}:[a-f0-9]{128}$') {
+  if ($environmentContent -notmatch '(?m)^CONFIG_USERNAME=') {
+    $environmentContent += "`nCONFIG_USERNAME=`n"
+  }
+  if ($environmentContent -notmatch '(?m)^CONFIG_PASSWORD_HASH=') {
+    $environmentContent += "CONFIG_PASSWORD_HASH=`n"
+  }
+  Write-Utf8FileWithoutBom -Path $environmentFile -Content $environmentContent
+  Set-ConfigurationLoginCredential `
+    -EnvironmentFile $environmentFile `
+    -NodePath (Join-Path $payloadRoot "runtime\node.exe") `
+    -HashScript (Join-Path $PSScriptRoot "hash-password.js")
 }
 
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
@@ -82,7 +97,9 @@ try {
   $configuredPort = Get-ConfiguredPort -EnvironmentFile $environmentFile
   Wait-ServiceHealthy -Port $configuredPort | Out-Null
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot "service-common.ps1") -Destination (Join-Path $InstallRoot "scripts\service-common.ps1") -Force
-  foreach ($obsoleteScript in @("hash-password.js", "set-report-password.ps1")) {
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot "hash-password.js") -Destination (Join-Path $InstallRoot "scripts\hash-password.js") -Force
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot "set-configuration-password.ps1") -Destination (Join-Path $InstallRoot "scripts\set-configuration-password.ps1") -Force
+  foreach ($obsoleteScript in @("set-report-password.ps1")) {
     $obsoletePath = Join-Path $InstallRoot "scripts\$obsoleteScript"
     if (Test-Path -LiteralPath $obsoletePath) {
       Remove-Item -LiteralPath $obsoletePath -Force

@@ -8,7 +8,12 @@
 </head>
 <body>
   <main class="page">
-    <h1>Report Generator</h1>
+    <header class="page-header">
+      <h1>Report Generator</h1>
+      <button id="configurationAuthButton" class="secondary-button configuration-auth-button" type="button">
+        Configuration Login
+      </button>
+    </header>
 
     <div class="page-switcher" aria-label="Page navigation">
       <button id="showReportPageButton" class="page-switch-button active" type="button">Report</button>
@@ -840,6 +845,30 @@
       </div>
     </section>
   </main>
+
+  <div id="configurationLoginModal" class="auth-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="configurationLoginTitle">
+    <section class="auth-modal-card">
+      <button id="closeConfigurationLoginButton" class="auth-modal-close" type="button" aria-label="Close configuration login">&times;</button>
+      <p class="auth-eyebrow">Protected settings</p>
+      <h2 id="configurationLoginTitle">Configuration login</h2>
+      <p class="auth-copy">Sign in to manage devices, mappings, thresholds, report links, and billing settings.</p>
+      <form id="configurationLoginForm" class="auth-form">
+        <label class="field-group" for="configurationUsernameInput">
+          <span class="field-label">Username</span>
+          <input id="configurationUsernameInput" class="input-control" type="text" autocomplete="username" required>
+        </label>
+        <label class="field-group" for="configurationPasswordInput">
+          <span class="field-label">Password</span>
+          <input id="configurationPasswordInput" class="input-control" type="password" autocomplete="current-password" required>
+        </label>
+        <p id="configurationLoginError" class="auth-error" role="alert" aria-live="polite"></p>
+        <div class="auth-actions">
+          <button id="cancelConfigurationLoginButton" class="secondary-button" type="button">Cancel</button>
+          <button id="submitConfigurationLoginButton" class="generate-button" type="submit">Log in</button>
+        </div>
+      </form>
+    </section>
+  </div>
 
   <script src="/vendor/jspdf.umd.min.js"></script>
   <script src="/vendor/jspdf.plugin.autotable.min.js"></script>

@@ -93,6 +93,9 @@ const state = {
   activeDeviceTab: "",
   latestApiUrls: [],
   activePage: "report",
+  configurationAuthenticated: false,
+  configurationAuthConfigured: false,
+  configurationUsername: "",
   activeResultTab: "data",
   reportSession: null,
   analyticsScopeKey: "all",
@@ -166,6 +169,15 @@ const reportProgressFill = document.getElementById("reportProgressFill");
 const reportProgressDetail = document.getElementById("reportProgressDetail");
 const showReportPageButton = document.getElementById("showReportPageButton");
 const showConfigPageButton = document.getElementById("showConfigPageButton");
+const configurationAuthButton = document.getElementById("configurationAuthButton");
+const configurationLoginModal = document.getElementById("configurationLoginModal");
+const configurationLoginForm = document.getElementById("configurationLoginForm");
+const configurationUsernameInput = document.getElementById("configurationUsernameInput");
+const configurationPasswordInput = document.getElementById("configurationPasswordInput");
+const configurationLoginError = document.getElementById("configurationLoginError");
+const submitConfigurationLoginButton = document.getElementById("submitConfigurationLoginButton");
+const closeConfigurationLoginButton = document.getElementById("closeConfigurationLoginButton");
+const cancelConfigurationLoginButton = document.getElementById("cancelConfigurationLoginButton");
 const reportPage = document.getElementById("reportPage");
 const configPage = document.getElementById("configPage");
 const reportResultsEmpty = document.getElementById("reportResultsEmpty");
@@ -312,6 +324,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   renderActivePage();
   renderDeviceTables([]);
   renderMainIntakeReportTable();
+  await refreshConfigurationAuthStatus();
   try {
     const shortLinkRequest = await resolveShortReportLinkRequest(window.location.pathname);
     if (shortLinkRequest) {
@@ -335,8 +348,31 @@ function bindEvents() {
   });
 
   showConfigPageButton.addEventListener("click", () => {
-    state.activePage = "config";
-    renderActivePage();
+    if (state.configurationAuthenticated) {
+      state.activePage = "config";
+      renderActivePage();
+      return;
+    }
+    openConfigurationLogin();
+  });
+
+  configurationAuthButton.addEventListener("click", async () => {
+    if (state.configurationAuthenticated) {
+      await logoutConfiguration();
+      return;
+    }
+    openConfigurationLogin();
+  });
+  configurationLoginForm.addEventListener("submit", handleConfigurationLogin);
+  closeConfigurationLoginButton.addEventListener("click", closeConfigurationLogin);
+  cancelConfigurationLoginButton.addEventListener("click", closeConfigurationLogin);
+  configurationLoginModal.addEventListener("click", (event) => {
+    if (event.target === configurationLoginModal) closeConfigurationLogin();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !configurationLoginModal.classList.contains("hidden")) {
+      closeConfigurationLogin();
+    }
   });
 
   analyticsScopeSelect.addEventListener("change", () => {
@@ -846,7 +882,10 @@ function formatConfigThresholdRange(tolerance, unit = "") {
 }
 
 function renderActivePage() {
-  const showingConfig = state.activePage === "config";
+  const showingConfig = state.activePage === "config" && state.configurationAuthenticated;
+  if (state.activePage === "config" && !showingConfig) {
+    state.activePage = "report";
+  }
   reportPage.classList.toggle("hidden", showingConfig);
   configPage.classList.toggle("hidden", !showingConfig);
   showReportPageButton.classList.toggle("active", !showingConfig);
@@ -855,6 +894,102 @@ function renderActivePage() {
     renderConfigPage();
   } else {
     renderResultWorkspace();
+  }
+}
+
+async function refreshConfigurationAuthStatus() {
+  try {
+    const response = await fetch("/auth/status", {
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+    });
+    if (!response.ok) throw new Error(`Status ${response.status}`);
+    const result = await response.json();
+    state.configurationAuthConfigured = Boolean(result.configured);
+    state.configurationAuthenticated = Boolean(result.authenticated);
+    state.configurationUsername = String(result.username || "");
+  } catch (_error) {
+    state.configurationAuthConfigured = false;
+    state.configurationAuthenticated = false;
+    state.configurationUsername = "";
+  }
+  updateConfigurationAuthUi();
+  if (!state.configurationAuthenticated && state.activePage === "config") {
+    state.activePage = "report";
+    renderActivePage();
+  }
+}
+
+function updateConfigurationAuthUi() {
+  configurationAuthButton.textContent = state.configurationAuthenticated
+    ? `Sign out (${state.configurationUsername || "configuration"})`
+    : "Configuration Login";
+  configurationAuthButton.classList.toggle("authenticated", state.configurationAuthenticated);
+}
+
+function openConfigurationLogin(message = "") {
+  configurationLoginError.textContent = message || (
+    state.configurationAuthConfigured
+      ? ""
+      : "Configuration credentials are not configured on this server."
+  );
+  configurationPasswordInput.value = "";
+  configurationLoginModal.classList.remove("hidden");
+  document.body.classList.add("modal-open");
+  window.setTimeout(() => configurationUsernameInput.focus(), 0);
+}
+
+function closeConfigurationLogin() {
+  configurationLoginModal.classList.add("hidden");
+  document.body.classList.remove("modal-open");
+  configurationLoginError.textContent = "";
+  configurationPasswordInput.value = "";
+}
+
+async function handleConfigurationLogin(event) {
+  event.preventDefault();
+  configurationLoginError.textContent = "";
+  submitConfigurationLoginButton.disabled = true;
+  try {
+    const response = await fetch("/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        username: configurationUsernameInput.value,
+        password: configurationPasswordInput.value,
+      }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Login failed (${response.status}).`);
+    state.configurationAuthConfigured = true;
+    state.configurationAuthenticated = true;
+    state.configurationUsername = String(result.username || configurationUsernameInput.value || "");
+    updateConfigurationAuthUi();
+    closeConfigurationLogin();
+    state.activePage = "config";
+    renderActivePage();
+  } catch (error) {
+    configurationLoginError.textContent = error.message;
+    configurationPasswordInput.value = "";
+    configurationPasswordInput.focus();
+  } finally {
+    submitConfigurationLoginButton.disabled = false;
+  }
+}
+
+async function logoutConfiguration() {
+  try {
+    await fetch("/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+    });
+  } finally {
+    state.configurationAuthenticated = false;
+    state.configurationUsername = "";
+    state.activePage = "report";
+    updateConfigurationAuthUi();
+    renderActivePage();
   }
 }
 
@@ -4053,6 +4188,18 @@ async function requestJson(url, options = {}) {
   const response = await fetch(url, requestOptions);
   const bodyText = await response.text();
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      String(url).startsWith("/app-api/") &&
+      String(requestOptions.method).toUpperCase() !== "GET"
+    ) {
+      state.configurationAuthenticated = false;
+      state.configurationUsername = "";
+      state.activePage = "report";
+      updateConfigurationAuthUi();
+      renderActivePage();
+      openConfigurationLogin("Your configuration session expired. Sign in again.");
+    }
     const details = bodyText.trim();
     throw new Error(
       details

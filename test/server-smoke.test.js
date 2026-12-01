@@ -1,10 +1,16 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
 const { createReportServer } = require("../lib/server-app");
+
+function passwordHash(password) {
+  const salt = Buffer.alloc(16, 2);
+  return `scrypt:${salt.toString("hex")}:${crypto.scryptSync(password, salt, 64).toString("hex")}`;
+}
 
 test("serves health, browser modules, and project configuration", async (t) => {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "custom-report-server-"));
@@ -13,6 +19,8 @@ test("serves health, browser modules, and project configuration", async (t) => {
     apiOrigin: "http://127.0.0.1:9",
     staticRoot: path.resolve(__dirname, ".."),
     metadataPath: path.join(directory, "metadata.json"),
+    configUsername: "configadmin",
+    configPasswordHash: passwordHash("configuration-password-123"),
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => {
@@ -42,9 +50,20 @@ test("serves health, browser modules, and project configuration", async (t) => {
   assert.deepEqual(project.transformerMappings, []);
   assert.equal(project.billingConfiguration.tariffName, "Custom tariff");
 
+  const loginResponse = await fetch(`${origin}/auth/login`, {
+    method: "POST",
+    headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username: "configadmin",
+      password: "configuration-password-123",
+    }),
+  });
+  assert.equal(loginResponse.status, 200);
+  const sessionCookie = loginResponse.headers.get("set-cookie").split(";", 1)[0];
+
   const thresholdResponse = await fetch(`${origin}/app-api/projects/Project%20A/device-thresholds`, {
     method: "PUT",
-    headers: { Origin: origin, "Content-Type": "application/json" },
+    headers: { Origin: origin, Cookie: sessionCookie, "Content-Type": "application/json" },
     body: JSON.stringify({
       thresholdsByDevice: { 101: { POWER_FACTOR: { min: 0.9, max: 1 } } },
     }),
@@ -55,7 +74,7 @@ test("serves health, browser modules, and project configuration", async (t) => {
 
   const billingConfigResponse = await fetch(`${origin}/app-api/projects/Project%20A/billing-configuration`, {
     method: "PUT",
-    headers: { Origin: origin, "Content-Type": "application/json" },
+    headers: { Origin: origin, Cookie: sessionCookie, "Content-Type": "application/json" },
     body: JSON.stringify({
       configuration: { tariffName: "C1", flatEnergyRate: 0.5, afaRateSen: -0.47 },
     }),

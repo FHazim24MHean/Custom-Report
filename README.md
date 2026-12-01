@@ -13,6 +13,7 @@ The production service always listens on TCP port `8081`.
 - Group-filtered compliance and metric-health analytics
 - In-memory energy and estimated-billing analytics
 - Per-project tariff, AFA, and Time of Use configuration
+- Configuration-only login; report generation and saved report links remain public
 - Stable `/r/{slug}` dashboard links
 - PDF, Excel, and CSV exports
 - Local PDF and Excel libraries; no browser internet access required
@@ -62,6 +63,8 @@ Set the environment and start the service:
 
 ```powershell
 $env:API_ORIGIN = "http://192.228.0.135:8080"
+$env:CONFIG_USERNAME = "configadmin"
+$env:CONFIG_PASSWORD_HASH = "your-password" | node .\service\hash-password.js
 npm start
 ```
 
@@ -138,7 +141,7 @@ Direct query links remain supported:
 http://REPORT-SERVER:8081/?project=PROJECT&group=SS12&groupType=substation&side=HT&range=today&autorun=1
 ```
 
-Report pages and saved links open directly. Access is controlled by network reachability to TCP port `8081`; GridVis authentication does not authenticate the separate report service.
+Report pages and saved links open directly. Opening Configuration or changing saved metadata requires the configuration login. GridVis authentication does not authenticate the separate report service.
 
 ## Health Checks
 
@@ -161,7 +164,7 @@ The deep endpoint returns HTTP `503` when configuration cannot be read or GridVi
 Build on 64-bit Windows with Node.js and npm installed:
 
 ```powershell
-node .\service\build-service-package.js --version 1.3.2 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
+node .\service\build-service-package.js --version 1.3.3 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
 ```
 
 The generated package contains Node.js, the application, export libraries, WinSW, and installer scripts. The target host does not need Node.js, npm, SQL, or internet access.

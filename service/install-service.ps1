@@ -25,6 +25,7 @@ $serviceConfigSource = Join-Path $PSScriptRoot "CustomReportService.xml"
 foreach ($requiredPath in @(
     (Join-Path $payloadRoot "app\server.js"),
     (Join-Path $payloadRoot "runtime\node.exe"),
+    (Join-Path $PSScriptRoot "hash-password.js"),
     $serviceExecutableSource,
     $serviceConfigSource
   )) {
@@ -61,6 +62,8 @@ foreach ($scriptName in @("status-service.ps1", "uninstall-service.ps1")) {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Destination (Join-Path $InstallRoot "scripts") -Force
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "service-common.ps1") -Destination (Join-Path $InstallRoot "scripts\service-common.ps1") -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "hash-password.js") -Destination (Join-Path $InstallRoot "scripts\hash-password.js") -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "set-configuration-password.ps1") -Destination (Join-Path $InstallRoot "scripts\set-configuration-password.ps1") -Force
 
 $environmentFile = Join-Path $InstallRoot "config\service.env"
 if (-not (Test-Path -LiteralPath $environmentFile)) {
@@ -69,6 +72,8 @@ if (-not (Test-Path -LiteralPath $environmentFile)) {
   $environmentContent = $environmentTemplate.Replace("__PORT__", [string]$Port)
   $environmentContent = $environmentContent.Replace("__API_ORIGIN__", $ApiOrigin)
   $environmentContent = $environmentContent.Replace("__APP_METADATA_PATH__", $metadataPath)
+  $environmentContent = $environmentContent.Replace("__CONFIG_USERNAME__", "")
+  $environmentContent = $environmentContent.Replace("__CONFIG_PASSWORD_HASH__", "")
   Write-Utf8FileWithoutBom -Path $environmentFile -Content $environmentContent
 } else {
   # A retry after a partial installation must honor the current command arguments.
@@ -90,6 +95,20 @@ $cleanEnvironmentContent = [regex]::Replace($environmentContent, '(?m)^REPORT_US
 $cleanEnvironmentContent = [regex]::Replace($cleanEnvironmentContent, '(?m)^REPORT_PASSWORD_HASH=.*(?:\r?\n|$)', '')
 if ($cleanEnvironmentContent -ne $environmentContent) {
   Write-Utf8FileWithoutBom -Path $environmentFile -Content $cleanEnvironmentContent
+}
+if ($cleanEnvironmentContent -notmatch '(?m)^CONFIG_USERNAME=.+$' -or
+    $cleanEnvironmentContent -notmatch '(?m)^CONFIG_PASSWORD_HASH=scrypt:[a-f0-9]{32}:[a-f0-9]{128}$') {
+  if ($cleanEnvironmentContent -notmatch '(?m)^CONFIG_USERNAME=') {
+    $cleanEnvironmentContent += "`nCONFIG_USERNAME=`n"
+  }
+  if ($cleanEnvironmentContent -notmatch '(?m)^CONFIG_PASSWORD_HASH=') {
+    $cleanEnvironmentContent += "CONFIG_PASSWORD_HASH=`n"
+  }
+  Write-Utf8FileWithoutBom -Path $environmentFile -Content $cleanEnvironmentContent
+  Set-ConfigurationLoginCredential `
+    -EnvironmentFile $environmentFile `
+    -NodePath (Join-Path $InstallRoot "runtime\node.exe") `
+    -HashScript (Join-Path $InstallRoot "scripts\hash-password.js")
 }
 
 Set-ServiceDirectoryPermissions -InstallRoot $InstallRoot
