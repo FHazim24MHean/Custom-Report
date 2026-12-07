@@ -272,6 +272,14 @@
                     <span class="field-label">End Date</span>
                     <input id="analyticsTrendEndDate" class="input-control" type="date">
                   </label>
+                  <label class="field-group analytics-trend-custom hidden" for="analyticsTrendIntervalSelect">
+                    <span class="field-label">X-axis Interval</span>
+                    <select id="analyticsTrendIntervalSelect" class="input-control">
+                      <option value="day">Day</option>
+                      <option value="hour">Time (hourly)</option>
+                      <option value="month">Month</option>
+                    </select>
+                  </label>
                   <button id="loadAnalyticsTrendButton" class="secondary-button" type="button">Load Trends</button>
                 </div>
                 <div id="analyticsAnnualChart" class="analytics-chart" aria-live="polite"></div>

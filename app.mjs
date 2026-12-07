@@ -3,7 +3,6 @@ import {
   calculateAverageFromMetricKeys,
   calculatePercentUnbalanceFromMetricKeys,
   deriveRatioMetric,
-  describeVoltageChannels,
   evaluateVoltageChannelsAgainstAverage,
   evaluateVoltageAgainstTolerance,
   getLineVoltageDisplayValue,
@@ -34,6 +33,7 @@ import { planHistoricalDataExport } from "/js/domain/historical-data-export.mjs"
 import { filterColumnGroups, getColumnsWithData } from "/js/domain/table-columns.mjs";
 import { buildUserDefinedReportRequestSpecs } from "/js/domain/value-description-aliases.mjs";
 import {
+  groupDeviceTablesByDate,
   filterReportDevicesByGroupType,
   getReportDeviceGroupType,
   normalizeReportDeviceGroupFilter,
@@ -81,7 +81,7 @@ let REPORT_LINK_REQUEST = parseReportLinkRequest(window.location.search);
 let REPORT_LINK_LOAD_ERROR = "";
 
 const ANALYTICS_TREND_METRICS = [
-  { key: "V_AVG", label: "Voltage Average", unit: "V", decimals: 2 },
+  { key: "V_AVG", label: "Voltage Average (L-L)", unit: "V", decimals: 2 },
   { key: "A_AVG", label: "Current Average", unit: "A", decimals: 2 },
   { key: "LOAD_PERCENT", label: "Load", unit: "%", decimals: 2 },
   { key: "POWER_FACTOR", label: "Power Factor", unit: "", decimals: 3 },
@@ -145,6 +145,7 @@ const state = {
   analyticsDeviceId: "",
   analyticsMetricKey: "",
   analyticsTrendRange: "report",
+  analyticsTrendInterval: "day",
   analyticsTrendStartDate: "",
   analyticsTrendEndDate: "",
   analyticsTrendCache: new Map(),
@@ -257,6 +258,7 @@ const analyticsKpis = document.getElementById("analyticsKpis");
 const analyticsDeviceSelect = document.getElementById("analyticsDeviceSelect");
 const analyticsMetricSelect = document.getElementById("analyticsMetricSelect");
 const analyticsTrendRangeSelect = document.getElementById("analyticsTrendRangeSelect");
+const analyticsTrendIntervalSelect = document.getElementById("analyticsTrendIntervalSelect");
 const analyticsTrendStartDate = document.getElementById("analyticsTrendStartDate");
 const analyticsTrendEndDate = document.getElementById("analyticsTrendEndDate");
 const loadAnalyticsTrendButton = document.getElementById("loadAnalyticsTrendButton");
@@ -481,6 +483,10 @@ function bindEvents() {
   });
   analyticsTrendRangeSelect.addEventListener("change", () => {
     state.analyticsTrendRange = analyticsTrendRangeSelect.value;
+    renderAnalyticsPage();
+  });
+  analyticsTrendIntervalSelect.addEventListener("change", () => {
+    state.analyticsTrendInterval = analyticsTrendIntervalSelect.value;
     renderAnalyticsPage();
   });
   analyticsTrendStartDate.addEventListener("change", () => {
@@ -1368,16 +1374,19 @@ function renderAnalyticsTrends() {
   const bounds = isReportRange ? null : getParameterTrendRangeBounds(
     state.analyticsTrendRange, state.analyticsTrendStartDate, state.analyticsTrendEndDate
   );
-  const trendKey = bounds ? getAnalyticsTrendCacheKey(selectedTable.deviceId, metric.key, bounds) : "";
+  const interval = state.analyticsTrendRange === "custom" ? state.analyticsTrendInterval : "auto";
+  const trendKey = bounds ? getAnalyticsTrendCacheKey(selectedTable.deviceId, metric.key, bounds, interval) : "";
   const trendSamples = isReportRange ? reportSamples : state.analyticsTrendCache.get(trendKey);
-  const trend = isReportRange ? buildParameterTrend(reportSamples) : buildRangedParameterTrend(trendSamples || [], bounds);
+  const trend = isReportRange ? buildParameterTrend(reportSamples) : buildRangedParameterTrend(trendSamples || [], bounds, interval);
   const unitSuffix = metric.unit ? ` (${metric.unit})` : "";
   const trendPoints = isReportRange ? trend.annual.points : trend?.points || [];
   const trendLabel = isReportRange ? trend.annual.label || "Generated report" : bounds
     ? `${bounds.startDate} to ${bounds.endDate}` : "Choose valid dates";
   analyticsAnnualChartTitle.textContent = `${metric.label} | ${trendLabel}${unitSuffix}`;
-  if (!isReportRange && (!bounds || !state.analyticsTrendCache.has(trendKey))) {
-    renderAnalyticsChartEmpty(analyticsAnnualChart, bounds
+  if (!isReportRange && (!bounds || !trend || !state.analyticsTrendCache.has(trendKey))) {
+    renderAnalyticsChartEmpty(analyticsAnnualChart, bounds && !trend
+      ? "Hourly charts support a maximum of 31 days."
+      : bounds
       ? "Choose Load Trends to request this date range from GridVis."
       : "Select a valid start and end date.");
   } else {
@@ -1407,10 +1416,13 @@ function renderAnalyticsTrends() {
   } else {
     const primaryValues = comparison.primary.points.map((point) => point.average);
     const comparisonValues = comparison.comparison.points.map((point) => point.average);
+    const voltageClass = metric.key === "V_AVG" ? getAnalyticsVoltageClass(selectedTable.deviceId) : "";
+    const voltageTolerance = voltageClass ? VOLTAGE_CLASS_TOLERANCES[voltageClass] : null;
     analyticsMonthlyChartTitle.textContent = `${comparison.primary.label} vs ${comparison.comparison.label}${unitSuffix}`;
     analyticsMonthlyLegend.innerHTML = `
       <span><i class="analytics-line-key current"></i>${escapeHtml(comparison.primary.label)}</span>
       <span><i class="analytics-line-key previous"></i>${escapeHtml(comparison.comparison.label)}</span>
+      ${voltageTolerance ? `<span><i class="analytics-line-key threshold"></i>${escapeHtml(voltageClass)} limits: ${voltageTolerance.min}-${voltageTolerance.max} V</span>` : ""}
     `;
     renderAnalyticsLineChart(analyticsMonthlyChart, {
       ariaLabel: `${metric.label} comparison for ${comparison.primary.label} and ${comparison.comparison.label}`,
@@ -1419,6 +1431,7 @@ function renderAnalyticsTrends() {
         { label: comparison.primary.label, color: "#0f766e", values: primaryValues },
         { label: comparison.comparison.label, color: "#d97706", values: comparisonValues },
       ],
+      thresholds: voltageTolerance ? [voltageTolerance.min, voltageTolerance.max] : [],
       decimals: metric.decimals,
       unit: metric.unit,
       compactDayLabels: state.analyticsComparisonGranularity !== "year",
@@ -1429,11 +1442,15 @@ function renderAnalyticsTrends() {
   const messages = isReportRange
     ? [`${trend.sampleCount} reading(s) available; ${periodsAvailable} of the latest 12 months are plotted.`]
     : !bounds ? ["Select valid dates for the trend range."]
+      : !trend ? ["Hourly charts support a maximum of 31 days."]
       : !state.analyticsTrendCache.has(trendKey) ? ["Choose Load Trends to request the selected range from GridVis."]
         : [`${trend.sampleCount} reading(s) available in ${periodsAvailable} ${trend.granularity} period(s).`];
   if (isReportRange && periodsAvailable < 12) messages.push("Choose a date range and Load Trends for more history.");
   if (!comparison.primary?.sampleCount || !comparison.comparison?.sampleCount) {
     messages.push("One or both selected periods are not loaded. Choose Load Comparison to request them from GridVis.");
+  }
+  if (metric.key === "V_AVG") {
+    messages.push("Voltage is line-to-line, calculated from phase voltage when necessary. Limits require an assigned side or identifiable voltage class.");
   }
   analyticsTrendMessage.textContent = messages.join(" ");
 }
@@ -1453,12 +1470,30 @@ function getAnalyticsTrendDeviceTables() {
     .sort((left, right) => String(left?.label || "").localeCompare(String(right?.label || "")));
 }
 
+function getAnalyticsVoltageClass(deviceId) {
+  const id = String(deviceId || "");
+  const mainIntake = isDeviceAssignedToMainIntake(id);
+  const groupAssigned = mainIntake || getProjectAssignedSubstationId(state.projectName, id);
+  const mapping = getTransformerMappingForDevice(id);
+  const mappedSide = mapping?.htDeviceId === id ? "HT" : mapping?.lvDeviceId === id ? "LV" : "";
+  const side = (mainIntake ? getProjectAssignedMainIntakeSide(state.projectName, id)
+    : getProjectAssignedSubstationSide(state.projectName, id)) || mappedSide;
+  if (groupAssigned && side) {
+    const context = mainIntake ? MAIN_INTAKE_VOLTAGE_CONTEXT : SUBSTATION_VOLTAGE_CONTEXT;
+    return side === "HT" ? context.hvClass : context.lvClass;
+  }
+  const device = getDeviceRecordById(id);
+  return [device?.name, device?.description, device?.label]
+    .map(inferVoltageClassFromText).find(Boolean) || "";
+}
+
 function getAnalyticsTrendSamples(deviceTable, metric) {
   const scale = Number.isFinite(metric?.scale) ? metric.scale : 1;
   return (Array.isArray(deviceTable?.rows) ? deviceTable.rows : [])
     .map((row) => {
       const metrics = { ...row, ...buildDerivedNominalMetrics(row) };
-      const rawValue = parseNumericValue(metrics?.[metric?.key]);
+      const rawValue = metric?.key === "V_AVG"
+        ? getLineVoltageDisplayValue(metrics).value : parseNumericValue(metrics?.[metric?.key]);
       return {
         capturedAt: row?._capturedAt,
         value: Number.isFinite(rawValue) ? rawValue * scale : Number.NaN,
@@ -1479,6 +1514,7 @@ function resolveAnalyticsTrendMetric(deviceTable, metric) {
 
 function syncAnalyticsTrendRangeControls() {
   analyticsTrendRangeSelect.value = state.analyticsTrendRange;
+  analyticsTrendIntervalSelect.value = state.analyticsTrendInterval;
   analyticsTrendStartDate.value = state.analyticsTrendStartDate;
   analyticsTrendEndDate.value = state.analyticsTrendEndDate;
   document.querySelectorAll(".analytics-trend-custom").forEach((control) => {
@@ -1489,8 +1525,8 @@ function syncAnalyticsTrendRangeControls() {
   loadAnalyticsTrendButton.textContent = state.analyticsTrendLoading ? "Loading..." : "Load Trends";
 }
 
-function getAnalyticsTrendCacheKey(deviceId, metricKey, bounds) {
-  return [state.projectName, deviceId, metricKey, bounds.startDate, bounds.endDate].join("::");
+function getAnalyticsTrendCacheKey(deviceId, metricKey, bounds, interval = "auto") {
+  return [state.projectName, deviceId, metricKey, bounds.startDate, bounds.endDate, interval].join("::");
 }
 
 async function loadSelectedAnalyticsTrend() {
@@ -1504,7 +1540,12 @@ async function loadSelectedAnalyticsTrend() {
     analyticsTrendMessage.textContent = "Select a device, parameter, and valid trend date range.";
     return;
   }
-  const cacheKey = getAnalyticsTrendCacheKey(deviceId, metric.key, bounds);
+  const interval = state.analyticsTrendRange === "custom" ? state.analyticsTrendInterval : "auto";
+  if (!buildRangedParameterTrend([], bounds, interval)) {
+    analyticsTrendMessage.textContent = "Hourly charts support a maximum of 31 days.";
+    return;
+  }
+  const cacheKey = getAnalyticsTrendCacheKey(deviceId, metric.key, bounds, interval);
   if (state.analyticsTrendCache.has(cacheKey)) {
     renderAnalyticsPage();
     return;
@@ -1516,7 +1557,7 @@ async function loadSelectedAnalyticsTrend() {
   try {
     const samples = await fetchAnalyticsComparisonSamples(
       state.projectName, deviceId, metric, bounds,
-      bounds.startDate === bounds.endDate ? "day" : "month"
+      interval === "hour" || (interval === "auto" && bounds.startDate === bounds.endDate) ? "day" : "month"
     );
     state.analyticsTrendCache.set(cacheKey, samples);
   } catch (error) {
@@ -1653,19 +1694,19 @@ async function fetchAnalyticsComparisonSamples(projectName, deviceId, metric, bo
     startDate: bounds.startDate,
     endDate: bounds.endDate,
     timebase: granularity === "day" ? 3600 : 86400,
+    malaysiaDaily: true,
   };
   const tasks = requestSpecs.map((requestSpec) => async () => {
     const requestUrl = buildHistoryUrl(projectName, deviceId, filters, {
       metric: requestSpec.queryValue,
       phase: requestSpec.phase,
     });
+    if (filters.timebase === 86400) {
+      return fetchNominalReportReadings(requestUrl, projectName, deviceId, filters,
+        requestSpec.queryValue, requestSpec.metricName, requestSpec.phase);
+    }
     const xmlText = await getText(requestUrl, "application/xml");
-    return normalizeNominalValueXml(
-      xmlText,
-      deviceId,
-      requestSpec.metricName,
-      requestSpec.phase
-    );
+    return normalizeNominalValueXml(xmlText, deviceId, requestSpec.metricName, requestSpec.phase);
   });
   const settled = await runTaskPool(tasks, { concurrency: 6 });
   if (settled.every((item) => item.status === "rejected")) {
@@ -1703,7 +1744,7 @@ function buildAnalyticsSamplesFromReadings(readings, metric) {
   const scale = Number.isFinite(metric?.scale) ? metric.scale : 1;
   return Array.from(byTimestamp.entries()).flatMap(([capturedAt, sourceMetrics]) => {
     const metrics = { ...sourceMetrics, ...buildDerivedNominalMetrics(sourceMetrics) };
-    const value = parseNumericValue(metrics[metric.key]);
+    const value = metric.key === "V_AVG" ? getLineVoltageDisplayValue(metrics).value : parseNumericValue(metrics[metric.key]);
     return Number.isFinite(value) ? [{ capturedAt, value: value * scale }] : [];
   });
 }
@@ -1954,9 +1995,11 @@ function renderAnalyticsLineChart(container, options) {
   const xLabels = Array.isArray(options?.xLabels) ? options.xLabels : [];
   const series = Array.isArray(options?.series) ? options.series : [];
   const ranges = Array.isArray(options?.ranges) ? options.ranges : [];
+  const thresholds = (Array.isArray(options?.thresholds) ? options.thresholds : []).filter(Number.isFinite);
   const values = [
     ...series.flatMap((item) => item.values || []),
     ...ranges.flatMap((range) => [range?.min, range?.max]),
+    ...thresholds,
   ].filter(Number.isFinite);
   if (!values.length || !xLabels.length) {
     renderAnalyticsChartEmpty(container, "No values are available for this chart period.");
@@ -1997,6 +2040,10 @@ function renderAnalyticsLineChart(container, options) {
     return `<g class="analytics-chart-range"><line x1="${x}" y1="${yAt(range.max)}" x2="${x}" y2="${yAt(range.min)}"/><line x1="${x - 4}" y1="${yAt(range.max)}" x2="${x + 4}" y2="${yAt(range.max)}"/><line x1="${x - 4}" y1="${yAt(range.min)}" x2="${x + 4}" y2="${yAt(range.min)}"/></g>`;
   }).join("");
 
+  const thresholdMarks = thresholds.map((value) =>
+    `<line x1="${margin.left}" y1="${yAt(value)}" x2="${width - margin.right}" y2="${yAt(value)}" stroke="#b42318" stroke-width="2" stroke-dasharray="6 5"><title>${escapeHtml(`Voltage limit: ${formatValue(value)}`)}</title></line>`
+  ).join("");
+
   const seriesMarkup = series.map((item) => {
     const points = Array.isArray(item.values) ? item.values : [];
     let path = "";
@@ -2021,6 +2068,7 @@ function renderAnalyticsLineChart(container, options) {
       <line x1="${margin.left}" y1="${margin.top + plotHeight}" x2="${width - margin.right}" y2="${margin.top + plotHeight}" class="analytics-chart-axis"/>
       ${xAxisLabels}
       ${rangeMarks}
+      ${thresholdMarks}
       ${seriesMarkup}
     </svg>
   `;
@@ -3141,6 +3189,19 @@ function isDeviceAssignedToMainIntake(deviceId, projectName = state.projectName)
 }
 
 function buildMainIntakeReportRows(projectName) {
+  const includeDate = shouldIncludeDateColumn();
+  return groupDeviceTablesByDate(state.latestDeviceTables).flatMap(({ date, deviceTables }) =>
+    buildMainIntakeRowsForDate(projectName, deviceTables).map((row) =>
+      includeDate ? { ...row, Date: date } : row
+    )
+  ).sort((left, right) =>
+    compareTextValues(left?.["Main Intake"], right?.["Main Intake"]) ||
+    compareTextValues(left?.Device, right?.Device) ||
+    compareTextValues(left?.Date, right?.Date)
+  );
+}
+
+function buildMainIntakeRowsForDate(projectName, deviceTables) {
   const safeProjectName = String(projectName || "").trim();
   if (!safeProjectName) {
     return [];
@@ -3148,13 +3209,13 @@ function buildMainIntakeReportRows(projectName) {
 
   const assignments = getProjectMainIntakeAssignments(safeProjectName);
   const groupedRowsByDevice = new Map(
-    (Array.isArray(state.latestDeviceTables) ? state.latestDeviceTables : []).map((deviceTable) => [
+    (Array.isArray(deviceTables) ? deviceTables : []).map((deviceTable) => [
       String(deviceTable?.deviceId || ""),
       Array.isArray(deviceTable?.rows) ? deviceTable.rows : [],
     ])
   );
   const latestMetricRowsByDevice = new Map(
-    (Array.isArray(state.latestDeviceTables) ? state.latestDeviceTables : []).map((deviceTable) => {
+    (Array.isArray(deviceTables) ? deviceTables : []).map((deviceTable) => {
       const safeRows = Array.isArray(deviceTable?.rows) ? deviceTable.rows : [];
       const latestRow = safeRows.length ? safeRows[safeRows.length - 1] : null;
       const transformationRatioMetrics = latestRow
@@ -3202,6 +3263,7 @@ function buildMainIntakeReportRows(projectName) {
           lv: MAIN_INTAKE_VOLTAGE_CONTEXT.lvClass,
           hv: MAIN_INTAKE_VOLTAGE_CONTEXT.hvClass,
         },
+        currentSide: assignment.side,
       }
     );
 
@@ -7368,7 +7430,10 @@ function renderMainIntakeReportTable(rows = null) {
 
   const safeRows =
     rows === null ? buildMainIntakeReportRows(state.projectName) : Array.isArray(rows) ? rows : [];
-  const columns = getColumnsWithData(MAIN_INTAKE_REPORT_COLUMNS, safeRows);
+  const candidateColumns = shouldIncludeDateColumn()
+    ? [...MAIN_INTAKE_REPORT_COLUMNS.slice(0, 2), "Date", ...MAIN_INTAKE_REPORT_COLUMNS.slice(2)]
+    : MAIN_INTAKE_REPORT_COLUMNS;
+  const columns = getColumnsWithData(candidateColumns, safeRows);
   state.latestMainIntakeRows = safeRows;
   state.latestMainIntakeColumns = columns;
   mainIntakeReportTableHead.innerHTML = "";
@@ -7656,7 +7721,10 @@ function resolveVoltageMetricContext(
       side === "lv" ? mapping?.lvDeviceId || "" : mapping?.htDeviceId || ""
     ).trim();
     const fallbackClasses = side === "lv" ? lvFallbackClasses : hvFallbackClasses;
-    const fallbackToCurrentDevice = fallbackClasses.includes(currentVoltageClass);
+    const assignedSide = normalizeElectricalSide(safeOptions.currentSide);
+    const fallbackToCurrentDevice = assignedSide
+      ? assignedSide === (side === "hv" ? "HT" : "LV")
+      : fallbackClasses.includes(currentVoltageClass);
     const sourceDeviceId = mappedDeviceId || (fallbackToCurrentDevice ? safeDeviceId : "");
     if (!sourceDeviceId) {
       return null;
@@ -7687,9 +7755,8 @@ function resolveVoltageMetricContext(
 }
 
 function formatVoltageChannelDisplay(context, value) {
-  const description = describeVoltageChannels(context?.metricsRow);
-  const label = [context?.estimated ? "estimated line-to-line" : "", description].filter(Boolean).join("; ");
-  return label ? `${value} (${label})` : value;
+  if (!Number.isFinite(context?.value)) return value;
+  return `${value} (${context.estimated ? "Calculated" : "Direct"})`;
 }
 
 function evaluateVoltageContextCompliance(voltageContext, parameterLabel) {
@@ -8427,7 +8494,7 @@ function getTableStandardRow(columns) {
     return null;
   }
 
-  if (safeColumns.includes("Main Intake") && safeColumns.includes("LV Voltage")) {
+  if (safeColumns.includes("Main Intake")) {
     return buildMainIntakeStandardRow(safeColumns);
   }
 

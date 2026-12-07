@@ -808,6 +808,12 @@ h1 {
   background: #d97706;
 }
 
+.analytics-line-key.threshold {
+  height: 0;
+  border-top: 2px dashed #b42318;
+  background: transparent;
+}
+
 .analytics-line-key.latest {
   background: #1d4ed8;
 }

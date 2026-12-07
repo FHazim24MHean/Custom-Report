@@ -1,4 +1,5 @@
 const STATUS_ORDER = ["pass", "warning", "fail", "unavailable"];
+const MALAYSIA_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 export function buildAnalyticsSummary(records = [], events = [], options = {}) {
   const safeRecords = Array.isArray(records) ? records : [];
@@ -61,31 +62,31 @@ export function buildParameterTrend(samples = []) {
   }
 
   const latestDate = new Date(normalized[normalized.length - 1].timestamp);
-  const latestYear = latestDate.getFullYear();
-  const latestMonth = latestDate.getMonth();
-  const previousMonthDate = new Date(latestYear, latestMonth - 1, 1);
+  const latestYear = latestDate.getUTCFullYear();
+  const latestMonth = latestDate.getUTCMonth();
+  const previousMonthDate = new Date(Date.UTC(latestYear, latestMonth - 1, 1));
   const annualMonths = Array.from(
     { length: 12 },
-    (_, index) => new Date(latestYear, latestMonth - 11 + index, 1)
+    (_, index) => new Date(Date.UTC(latestYear, latestMonth - 11 + index, 1))
   );
   const annualMonthIndexes = new Map(
-    annualMonths.map((date, index) => [`${date.getFullYear()}-${date.getMonth()}`, index])
+    annualMonths.map((date, index) => [`${date.getUTCFullYear()}-${date.getUTCMonth()}`, index])
   );
   const annualBuckets = annualMonths.map(() => []);
   const currentBuckets = Array.from({ length: daysInMonth(latestYear, latestMonth) }, () => []);
-  const previousYear = previousMonthDate.getFullYear();
-  const previousMonth = previousMonthDate.getMonth();
+  const previousYear = previousMonthDate.getUTCFullYear();
+  const previousMonth = previousMonthDate.getUTCMonth();
   const previousBuckets = Array.from({ length: daysInMonth(previousYear, previousMonth) }, () => []);
 
   normalized.forEach((sample) => {
     const date = new Date(sample.timestamp);
-    const annualIndex = annualMonthIndexes.get(`${date.getFullYear()}-${date.getMonth()}`);
+    const annualIndex = annualMonthIndexes.get(`${date.getUTCFullYear()}-${date.getUTCMonth()}`);
     if (Number.isInteger(annualIndex)) annualBuckets[annualIndex].push(sample.value);
-    if (date.getFullYear() === latestYear && date.getMonth() === latestMonth) {
-      currentBuckets[date.getDate() - 1].push(sample.value);
+    if (date.getUTCFullYear() === latestYear && date.getUTCMonth() === latestMonth) {
+      currentBuckets[date.getUTCDate() - 1].push(sample.value);
     }
-    if (date.getFullYear() === previousYear && date.getMonth() === previousMonth) {
-      previousBuckets[date.getDate() - 1].push(sample.value);
+    if (date.getUTCFullYear() === previousYear && date.getUTCMonth() === previousMonth) {
+      previousBuckets[date.getUTCDate() - 1].push(sample.value);
     }
   });
 
@@ -95,10 +96,10 @@ export function buildParameterTrend(samples = []) {
     sampleCount: normalized.length,
     annual: {
       year: latestYear,
-      label: `${monthLabel(annualMonths[0].getFullYear(), annualMonths[0].getMonth(), "long")} - ${monthLabel(latestYear, latestMonth, "long")}`,
+      label: `${monthLabel(annualMonths[0].getUTCFullYear(), annualMonths[0].getUTCMonth(), "long")} - ${monthLabel(latestYear, latestMonth, "long")}`,
       points: annualBuckets.map((values, index) => ({
-        year: annualMonths[index].getFullYear(),
-        month: annualMonths[index].getMonth(),
+        year: annualMonths[index].getUTCFullYear(),
+        month: annualMonths[index].getUTCMonth(),
         label: monthYearShortLabel(annualMonths[index]),
         ...summarizeValues(values),
       })),
@@ -125,62 +126,66 @@ export function buildParameterTrend(samples = []) {
 }
 
 export function getParameterTrendRangeBounds(range, startDate = "", endDate = "", now = new Date()) {
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const malaysiaNow = new Date(now.getTime() + MALAYSIA_OFFSET_MS);
+  const today = new Date(Date.UTC(malaysiaNow.getUTCFullYear(), malaysiaNow.getUTCMonth(), malaysiaNow.getUTCDate()));
   let start = new Date(today);
   let end = new Date(today);
   if (range === "custom") {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) return null;
-    start = new Date(`${startDate}T00:00:00`);
-    end = new Date(`${endDate}T00:00:00`);
+    start = new Date(`${startDate}T00:00:00Z`);
+    end = new Date(`${endDate}T00:00:00Z`);
   } else if (range === "yesterday") {
-    start.setDate(start.getDate() - 1);
+    start.setUTCDate(start.getUTCDate() - 1);
     end = new Date(start);
   } else if (range === "thismonth") {
-    start.setDate(1);
+    start.setUTCDate(1);
   } else if (range === "lastmonth") {
-    start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    end = new Date(today.getFullYear(), today.getMonth(), 0);
+    start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
+    end = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
   } else if (range === "last6") {
-    const originalDay = start.getDate();
-    start.setDate(1);
-    start.setMonth(start.getMonth() - 6);
-    const lastDay = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
-    start.setDate(Math.min(originalDay, lastDay));
+    const originalDay = start.getUTCDate();
+    start.setUTCDate(1);
+    start.setUTCMonth(start.getUTCMonth() - 6);
+    const lastDay = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate();
+    start.setUTCDate(Math.min(originalDay, lastDay));
   } else if (range === "lastyear") {
-    start = new Date(today.getFullYear() - 1, 0, 1);
-    end = new Date(today.getFullYear(), 0, 1);
+    start = new Date(Date.UTC(today.getUTCFullYear() - 1, 0, 1));
+    end = new Date(Date.UTC(today.getUTCFullYear(), 0, 1));
   } else if (Object.hasOwn({ last7: 7, last30: 30, last365: 365 }, range)) {
-    start.setDate(start.getDate() - { last7: 7, last30: 30, last365: 365 }[range]);
+    start.setUTCDate(start.getUTCDate() - { last7: 7, last30: 30, last365: 365 }[range]);
   } else if (range !== "today") {
     return null;
   }
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) return null;
-  const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const dateKey = (date) => `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
   if (range === "custom" && (dateKey(start) !== startDate || dateKey(end) !== endDate)) return null;
   return { startDate: dateKey(start), endDate: dateKey(end) };
 }
 
-export function buildRangedParameterTrend(samples = [], bounds) {
+export function buildRangedParameterTrend(samples = [], bounds, interval = "auto") {
   if (!bounds) return null;
-  const start = new Date(`${bounds.startDate}T00:00:00`);
-  const end = new Date(`${bounds.endDate}T23:59:59`);
+  const start = new Date(`${bounds.startDate}T00:00:00Z`);
+  const end = new Date(`${bounds.endDate}T23:59:59.999Z`);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) return null;
-  const dayNumber = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+  const dayNumber = (date) => Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) / 86400000;
   const days = dayNumber(end) - dayNumber(start) + 1;
-  const granularity = days === 1 ? "hour" : days <= 31 ? "day" : days <= 120 ? "week" : days <= 1096 ? "month" : "year";
+  const granularity = ["hour", "day", "month"].includes(interval) ? interval : days === 1 ? "hour" : days <= 31 ? "day" : days <= 120 ? "week" : days <= 1096 ? "month" : "year";
+  if (granularity === "hour" && days > 31) return null;
   const starts = [];
   if (granularity === "hour") {
-    for (let hour = 0; hour < 24; hour += 1) starts.push(new Date(start.getFullYear(), start.getMonth(), start.getDate(), hour));
+    for (let day = 0; day < days; day += 1) {
+      for (let hour = 0; hour < 24; hour += 1) starts.push(new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate() + day, hour)));
+    }
   } else {
     const cursor = new Date(start);
-    if (granularity === "month") cursor.setDate(1);
-    if (granularity === "year") cursor.setMonth(0, 1);
+    if (granularity === "month") cursor.setUTCDate(1);
+    if (granularity === "year") cursor.setUTCMonth(0, 1);
     while (cursor <= end) {
       starts.push(new Date(cursor));
-      if (granularity === "day") cursor.setDate(cursor.getDate() + 1);
-      else if (granularity === "week") cursor.setDate(cursor.getDate() + 7);
-      else if (granularity === "month") cursor.setMonth(cursor.getMonth() + 1);
-      else cursor.setFullYear(cursor.getFullYear() + 1);
+      if (granularity === "day") cursor.setUTCDate(cursor.getUTCDate() + 1);
+      else if (granularity === "week") cursor.setUTCDate(cursor.getUTCDate() + 7);
+      else if (granularity === "month") cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+      else cursor.setUTCFullYear(cursor.getUTCFullYear() + 1);
     }
   }
   const buckets = starts.map(() => []);
@@ -189,17 +194,17 @@ export function buildRangedParameterTrend(samples = [], bounds) {
   normalized.forEach((sample) => {
     const date = new Date(sample.timestamp);
     let index;
-    if (granularity === "hour") index = date.getHours();
+    if (granularity === "hour") index = (dayNumber(date) - dayNumber(start)) * 24 + date.getUTCHours();
     else if (granularity === "day") index = dayNumber(date) - dayNumber(start);
     else if (granularity === "week") index = Math.floor((dayNumber(date) - dayNumber(start)) / 7);
-    else if (granularity === "month") index = (date.getFullYear() - starts[0].getFullYear()) * 12 + date.getMonth() - starts[0].getMonth();
-    else index = date.getFullYear() - starts[0].getFullYear();
+    else if (granularity === "month") index = (date.getUTCFullYear() - starts[0].getUTCFullYear()) * 12 + date.getUTCMonth() - starts[0].getUTCMonth();
+    else index = date.getUTCFullYear() - starts[0].getUTCFullYear();
     if (buckets[index]) buckets[index].push(sample.value);
   });
-  const label = (date) => granularity === "hour" ? `${String(date.getHours()).padStart(2, "0")}:00`
-    : granularity === "year" ? String(date.getFullYear())
+  const label = (date) => granularity === "hour" ? `${days > 1 ? `${date.getUTCDate()} ${date.toLocaleString("en", { month: "short", timeZone: "UTC" })} ` : ""}${String(date.getUTCHours()).padStart(2, "0")}:00`
+    : granularity === "year" ? String(date.getUTCFullYear())
       : granularity === "month" ? monthYearShortLabel(date)
-        : `${date.getDate()} ${date.toLocaleString("en", { month: "short" })}`;
+        : `${date.getUTCDate()} ${date.toLocaleString("en", { month: "short", timeZone: "UTC" })}`;
   return {
     granularity,
     sampleCount: normalized.length,
@@ -264,12 +269,12 @@ export function getDefaultComparisonPeriods(samples = [], granularity = "month")
     .sort((left, right) => left.timestamp - right.timestamp);
   const latest = normalized.length
     ? new Date(normalized[normalized.length - 1].timestamp)
-    : new Date();
+    : new Date(Date.now() + MALAYSIA_OFFSET_MS);
   const previous = new Date(latest.getTime());
 
-  if (safeGranularity === "day") previous.setDate(previous.getDate() - 1);
-  if (safeGranularity === "month") previous.setMonth(previous.getMonth() - 1, 1);
-  if (safeGranularity === "year") previous.setFullYear(previous.getFullYear() - 1);
+  if (safeGranularity === "day") previous.setUTCDate(previous.getUTCDate() - 1);
+  if (safeGranularity === "month") previous.setUTCMonth(previous.getUTCMonth() - 1, 1);
+  if (safeGranularity === "year") previous.setUTCFullYear(previous.getUTCFullYear() - 1);
 
   return {
     primaryPeriod: formatComparisonPeriod(safeGranularity, latest),
@@ -432,8 +437,8 @@ export function buildHourlyLoadProfile(samples = []) {
 
   const latestTimestamp = normalized[normalized.length - 1].timestamp;
   const latestDate = normalizeDateKey(new Date(latestTimestamp));
-  const previousDateObject = new Date(`${latestDate}T00:00:00`);
-  previousDateObject.setDate(previousDateObject.getDate() - 1);
+  const previousDateObject = new Date(`${latestDate}T00:00:00Z`);
+  previousDateObject.setUTCDate(previousDateObject.getUTCDate() - 1);
   const previousDate = normalizeDateKey(previousDateObject);
   const allBuckets = Array.from({ length: 24 }, () => []);
   const latestBuckets = Array.from({ length: 24 }, () => []);
@@ -441,7 +446,7 @@ export function buildHourlyLoadProfile(samples = []) {
 
   normalized.forEach((sample) => {
     const date = new Date(sample.timestamp);
-    const hour = date.getHours();
+    const hour = date.getUTCHours();
     const dateKey = normalizeDateKey(date);
     allBuckets[hour].push(sample.value);
     if (dateKey === latestDate) latestBuckets[hour].push(sample.value);
@@ -563,7 +568,8 @@ function normalizeStatus(value) {
 
 function normalizeTrendSample(sample) {
   const rawTimestamp = String(sample?.capturedAt || "").trim().replace(" ", "T");
-  const timestamp = new Date(rawTimestamp).getTime();
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawTimestamp);
+  const timestamp = new Date(hasZone ? rawTimestamp : `${rawTimestamp}Z`).getTime() + (hasZone ? MALAYSIA_OFFSET_MS : 0);
   const value = Number(sample?.value);
   return {
     timestamp: Number.isFinite(timestamp) ? timestamp : 0,
@@ -573,12 +579,14 @@ function normalizeTrendSample(sample) {
 
 function normalizeDateKey(value) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+    return `${value.getUTCFullYear()}-${String(value.getUTCMonth() + 1).padStart(2, "0")}-${String(value.getUTCDate()).padStart(2, "0")}`;
   }
   const text = String(value || "").trim();
+  const normalized = text.replace(" ", "T");
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
   const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
-  if (match) return match[1];
-  const date = new Date(text.replace(" ", "T"));
+  if (match && !hasZone) return match[1];
+  const date = new Date(new Date(normalized).getTime() + MALAYSIA_OFFSET_MS);
   return Number.isNaN(date.getTime()) ? "" : normalizeDateKey(date);
 }
 
@@ -637,11 +645,11 @@ function parseComparisonPeriod(granularity, value) {
   const year = Number(match[1]);
   const month = granularity === "year" ? 0 : Number(match[2]) - 1;
   const day = granularity === "day" ? Number(match[3]) : 1;
-  const date = new Date(year, month, day);
+  const date = new Date(Date.UTC(year, month, day));
   if (
-    date.getFullYear() !== year ||
-    date.getMonth() !== month ||
-    date.getDate() !== day
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month ||
+    date.getUTCDate() !== day
   ) {
     return null;
   }
@@ -663,11 +671,11 @@ function getComparisonBucketCount(granularity, period) {
 
 function getComparisonBucketIndex(date, granularity, period) {
   if (!period || !(date instanceof Date) || Number.isNaN(date.getTime())) return -1;
-  if (date.getFullYear() !== period.year) return -1;
-  if (granularity === "year") return date.getMonth();
-  if (date.getMonth() !== period.month) return -1;
-  if (granularity === "month") return date.getDate() - 1;
-  return date.getDate() === period.day ? date.getHours() : -1;
+  if (date.getUTCFullYear() !== period.year) return -1;
+  if (granularity === "year") return date.getUTCMonth();
+  if (date.getUTCMonth() !== period.month) return -1;
+  if (granularity === "month") return date.getUTCDate() - 1;
+  return date.getUTCDate() === period.day ? date.getUTCHours() : -1;
 }
 
 function buildComparisonLabels(granularity, count) {
@@ -678,7 +686,7 @@ function buildComparisonLabels(granularity, count) {
     return Array.from({ length: count }, (_, index) => String(index + 1));
   }
   return Array.from({ length: count }, (_, index) =>
-    new Intl.DateTimeFormat("en-MY", { month: "short" }).format(new Date(2000, index, 1))
+    new Intl.DateTimeFormat("en-MY", { month: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2000, index, 1)))
   );
 }
 
@@ -693,9 +701,9 @@ function buildComparisonSeries(period, buckets) {
 }
 
 function formatComparisonPeriod(granularity, date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
   if (granularity === "day") return `${year}-${month}-${day}`;
   if (granularity === "month") return `${year}-${month}`;
   return String(year);
@@ -707,26 +715,27 @@ function formatComparisonPeriodLabel(granularity, date) {
       day: "2-digit",
       month: "short",
       year: "numeric",
+      timeZone: "UTC",
     }).format(date);
   }
   if (granularity === "month") {
-    return new Intl.DateTimeFormat("en-MY", { month: "long", year: "numeric" }).format(date);
+    return new Intl.DateTimeFormat("en-MY", { month: "long", year: "numeric", timeZone: "UTC" }).format(date);
   }
-  return String(date.getFullYear());
+  return String(date.getUTCFullYear());
 }
 
 function daysInMonth(year, month) {
-  return new Date(year, month + 1, 0).getDate();
+  return new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
 }
 
 function monthLabel(year, month, length) {
-  return new Intl.DateTimeFormat("en-MY", { month: length, year: length === "long" ? "numeric" : undefined })
-    .format(new Date(year, month, 1));
+  return new Intl.DateTimeFormat("en-MY", { month: length, year: length === "long" ? "numeric" : undefined, timeZone: "UTC" })
+    .format(new Date(Date.UTC(year, month, 1)));
 }
 
 function monthYearShortLabel(date) {
-  const month = new Intl.DateTimeFormat("en-MY", { month: "short" }).format(date);
-  return `${month} ${String(date.getFullYear()).slice(-2)}`;
+  const month = new Intl.DateTimeFormat("en-MY", { month: "short", timeZone: "UTC" }).format(date);
+  return `${month} ${String(date.getUTCFullYear()).slice(-2)}`;
 }
 
 function round(value, decimals) {

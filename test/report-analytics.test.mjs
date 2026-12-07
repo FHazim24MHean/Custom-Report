@@ -112,7 +112,7 @@ test("returns empty trend points when parameter data is unavailable", () => {
 });
 
 test("resolves trend presets and rejects invalid custom dates", () => {
-  const now = new Date(2026, 11, 1, 12);
+  const now = new Date("2026-12-01T04:00:00Z");
   assert.deepEqual(getParameterTrendRangeBounds("last7", "", "", now), {
     startDate: "2026-11-24", endDate: "2026-12-01",
   });
@@ -135,6 +135,49 @@ test("buckets selected trend dates and excludes readings outside the range", () 
   assert.equal(trend.points[1].average, 30);
   assert.equal(trend.points[1].min, 20);
   assert.equal(trend.points[1].max, 40);
+});
+
+test("supports custom hourly, daily and monthly trend intervals", () => {
+  const samples = [
+    { capturedAt: "2026-11-30 10:00:00", value: 10 },
+    { capturedAt: "2026-12-01 10:00:00", value: 30 },
+  ];
+  const bounds = { startDate: "2026-11-30", endDate: "2026-12-01" };
+  const hours = buildRangedParameterTrend(samples, bounds, "hour");
+  assert.equal(hours.points.length, 48);
+  assert.equal(hours.points[10].average, 10);
+  assert.equal(hours.points[34].average, 30);
+  assert.notEqual(hours.points[10].label, hours.points[34].label);
+  assert.equal(buildRangedParameterTrend(samples, bounds, "day").points.length, 2);
+  assert.deepEqual(buildRangedParameterTrend(samples, bounds, "month").points.map((point) => point.average), [10, 30]);
+  assert.equal(buildRangedParameterTrend([], { startDate: "2026-01-01", endDate: "2026-02-01" }, "hour"), null);
+});
+
+test("analytics buckets UTC instants and MYT wall times consistently in another timezone", () => {
+  const previousTz = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const samples = [
+      { capturedAt: "2026-12-06T15:59:59Z", value: 10 },
+      { capturedAt: "2026-12-06T16:00:00Z", value: 20 },
+      { capturedAt: "2026-12-07 00:30:00", value: 40 },
+    ];
+    const bounds = { startDate: "2026-12-07", endDate: "2026-12-07" };
+    const trend = buildRangedParameterTrend(samples, bounds, "hour");
+    assert.equal(trend.sampleCount, 2);
+    assert.equal(trend.points[0].average, 30);
+    const comparison = buildPeriodComparison(samples, { granularity: "day", primaryPeriod: "2026-12-07", comparisonPeriod: "2026-12-06" });
+    assert.equal(comparison.primary.points[0].average, 30);
+    assert.equal(comparison.comparison.points[23].average, 10);
+    const profile = buildHourlyLoadProfile(samples);
+    assert.equal(profile.latestDate, "2026-12-07");
+    assert.equal(profile.hours[0].latest, 30);
+    assert.deepEqual(getParameterTrendRangeBounds("today", "", "", new Date("2026-12-06T16:00:00Z")), { startDate: "2026-12-07", endDate: "2026-12-07" });
+    assert.deepEqual(buildPowerQualityTimeline([{ capturedAt: "2026-12-06T16:00:00Z", eventType: "VoltageUnder" }]).days.map((day) => day.date), ["2026-12-07"]);
+  } finally {
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+  }
 });
 
 test("compares selected days using hourly buckets", () => {

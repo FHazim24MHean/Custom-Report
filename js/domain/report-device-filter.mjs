@@ -44,3 +44,20 @@ export function filterReportDevicesByGroupType(
     return !inSubstation && !inMainIntake;
   });
 }
+export function groupDeviceTablesByDate(deviceTables) {
+  const groups = new Map();
+  for (const table of Array.isArray(deviceTables) ? deviceTables : []) {
+    for (const row of Array.isArray(table?.rows) ? table.rows : []) {
+      const date = String(row?._capturedAt || row?.Date || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      if (!groups.has(date)) groups.set(date, new Map());
+      const devices = groups.get(date);
+      const id = String(table.deviceId || "");
+      if (!devices.has(id)) devices.set(id, { ...table, deviceId: id, rows: [] });
+      devices.get(id).rows.push(row);
+    }
+  }
+  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, devices]) => ({ date, deviceTables: [...devices.values()] }));
+}
+

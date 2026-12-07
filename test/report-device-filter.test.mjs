@@ -2,10 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  groupDeviceTablesByDate,
   filterReportDevicesByGroupType,
   getReportDeviceGroupType,
   normalizeReportDeviceGroupFilter,
 } from "../js/domain/report-device-filter.mjs";
+
+test("groups main-intake readings by date without mixing mapped devices or dates", () => {
+  const grouped = groupDeviceTablesByDate([
+    { deviceId: "ht", rows: [{ _capturedAt: "2026-11-02 00:00:00", V1: 33000 }, { _capturedAt: "2026-11-01 00:00:00", V1: 32000 }] },
+    { deviceId: "lv", rows: [{ _capturedAt: "2026-11-01 00:00:00", V1: 11000 }] },
+  ]);
+  assert.deepEqual(grouped.map((group) => group.date), ["2026-11-01", "2026-11-02"]);
+  assert.deepEqual(grouped[0].deviceTables.map((table) => table.deviceId), ["ht", "lv"]);
+  assert.equal(grouped[0].deviceTables[0].rows[0].V1, 32000);
+  assert.deepEqual(grouped[1].deviceTables.map((table) => table.deviceId), ["ht"]);
+});
 
 const devices = [
   { devid: "1", name: "Unassigned" },
