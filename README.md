@@ -10,7 +10,7 @@ The production service always listens on TCP port `8081`.
 - HT/LV device and transformer mappings
 - Per-device compliance thresholds
 - Historical value and power-quality event reports
-- On-demand historical data export for one device and a selected date range
+- On-demand historical data export for multiple devices and a selected date range
 - Group-filtered compliance and metric-health analytics
 - In-memory energy and estimated-billing analytics
 - Per-project tariff, AFA, and Time of Use configuration
@@ -31,6 +31,16 @@ Browser -> Custom Report Service :8081 -> GridVis REST API :8080
 Historical measurements remain in GridVis. The JSON store contains configuration only: groups, assignments, labels, transformer mappings, thresholds, report links, tariff rates, AFA, and Time of Use rules.
 
 Generating a historical-values report creates one temporary browser report session with three result tabs: **Data Report**, **Analytics**, and **Billing Analytics**. Closing or reloading the browser discards the generated measurements and calculations; saved project billing configuration remains available.
+
+PDF and Excel exports for historical-value reports are rendered by the service from the report data already generated in the browser. Each selected device has separate report and analytics pages in PDF and separate worksheets in Excel. Analytics exports currently contain metric-health tables, not interactive charts. The service limits render request size, device count, row count and concurrent rendering. This does not yet provide unattended GridVis data collection or scheduled delivery.
+
+The Configuration page also supports scheduled-report drafts with device or group scope, a project recipient address book, PDF/Excel selections, and email subject/body placeholders. Drafts are always disabled and the scheduler is not started by the service. A next-run preview uses Malaysia time and previous-day, previous-seven-day or previous-calendar-month report periods. Placeholder rendering, background report generation, and email delivery are not implemented; saving a draft does not send email. Draft recipients and templates are available only to an authenticated configuration session and are stored in the local metadata JSON file. Drafts retain their selected addresses when the address book changes.
+
+An in-memory, bounded single-worker report job queue and an opt-in scheduler with persistent occurrence claims are provided for future scheduled-report integration. They are not started for drafts or manual reports and do not currently regulate GridVis traffic. Queued and running jobs are not automatically recovered after a restart; recovery, delivery reconciliation, and an approved mail transport are required before enabling automated reports.
+
+The scheduled-report editor includes a manual **Test Collection** action for saved drafts. It resolves selected devices and mapped supporting LV meters, then uses the service's GridVis origin and upstream credentials to request JSON value descriptions, hourly historical measurements, and power-quality events. It aggregates hourly measurements into Malaysian calendar days and reports failed requests, unavailable measurements, and incomplete hourly coverage. Tests are limited to 31 days and 100 devices, run through the single-worker queue, and do not persist measurements or create/send a report. The JSON response shape, hourly aggregation, mapping, and results must be verified against the target GridVis installation before scheduled use.
+
+The collection test also runs shared voltage/current unbalance, transformer ratio, and metric-compliance calculations for selected device-day records. Browser and server call the same ratio and metric-classification functions. The full browser report-row and voltage-context assembly is not yet shared, and the server cannot yet produce a complete unattended report. Transformer ratios currently preserve the browser's channel-average behaviour; compare voltage basis and units before interpreting ratios from meters with differing configurations.
 
 ## Repository Layout
 
@@ -120,15 +130,15 @@ When GridVis does not supply a retained-voltage percentage, the report calculate
 
 ## Analytics
 
-Generate a historical values report, then open the **Analytics** result tab. The analytics view uses the current in-memory report and can be filtered to any Substation or Main Intake included in that report. It summarizes device count, compliant and failed reading rows, amber threshold warnings, power-quality events, and per-parameter health.
+Generate a historical values report, then open the **Analytics** result tab. The analytics view uses the current in-memory report and can be filtered to any Substation or Main Intake included in that report. It summarizes device count, compliant and failed reading rows, yellow threshold warnings, power-quality events, and per-parameter health.
 
-The period comparison can compare any two days, months, or years for the selected device and parameter. **Load Comparison** requests only those selected periods from GridVis; day comparisons use hourly aggregates, while month and year comparisons use daily aggregates. These responses are cached only for the current browser report session and are not written to the JSON configuration store.
+Device Parameter Trends can use the generated report or a separate Date Range, including custom start and end dates. **Load Trends** requests the selected range from GridVis and displays hourly, daily, weekly, monthly, or yearly aggregates according to its length. The period comparison can compare any two days, months, or years for the selected device and parameter. **Load Comparison** requests only those selected periods from GridVis; day comparisons use hourly aggregates, while month and year comparisons use daily aggregates. These responses are cached only for the current browser report session and are not written to the JSON configuration store.
 
 Transformer temperature and pressure from mapped Modbus or Virtual Device `UserDefined` values appear in the analytics parameter selector when the selected device exposes data. Their chart units come from the GridVis value description, and they use the same annual and selectable period-comparison workflow as electrical parameters.
 
 ## Historical Data Export
 
-Choose **Historical Data Export** as the report type, select exactly one device and a date range, then load the export data. The app discovers the value types exposed by that device and requests their historical minimum, average, and maximum values from GridVis. Results use a long table with one row per timestamp and value type and can be downloaded through the existing CSV, Excel, or PDF export controls.
+Choose **Historical Data Export** as the report type, select one or more devices and a date range, then load the export data. The app discovers the value types exposed by each device and requests their historical minimum, average, and maximum values from GridVis. Results use one combined table with device name and ID on every row, one row per timestamp and value type, and can be downloaded through the existing CSV, Excel, or PDF export controls. If some device metadata or parameter requests fail, the status message reports the incomplete results.
 
 Resolution can be selected explicitly as 15 minutes, hourly, or daily. **Automatic** uses 15-minute data for up to 2 days, hourly data for up to 45 days, and daily data for longer ranges. Historical export data remains in browser memory only.
 
@@ -181,7 +191,7 @@ The deep endpoint returns HTTP `503` when configuration cannot be read or GridVi
 Build on 64-bit Windows with Node.js and npm installed:
 
 ```powershell
-node .\service\build-service-package.js --version 1.3.6 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
+node .\service\build-service-package.js --version 1.3.13 --winsw-version 2.12.0 --winsw-asset WinSW.NET461.exe --winsw-sha256 B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F
 ```
 
 The generated package contains Node.js, the application, export libraries, WinSW, and installer scripts. The target host does not need Node.js, npm, SQL, or internet access.

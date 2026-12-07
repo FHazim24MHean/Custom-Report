@@ -55,6 +55,10 @@
             Select device(s)
           </button>
           <div id="deviceDropdownMenu" class="dropdown-menu hidden">
+            <div class="device-search-wrap">
+              <input id="deviceSearchInput" class="input-control" type="search"
+                placeholder="Search devices" aria-label="Search devices" autocomplete="off">
+            </div>
             <div id="deviceOptions" class="device-options" role="listbox" aria-multiselectable="true"></div>
           </div>
         </div>
@@ -221,7 +225,7 @@
               <div>
                 <p class="analytics-eyebrow">Historical statistics</p>
                 <h3>Device Parameter Trends</h3>
-                <p class="config-copy">Monthly statistics from the generated report, with selectable day, month, or year comparisons.</p>
+                <p class="config-copy">Parameter history over a selected date range, with selectable day, month, or year comparisons.</p>
               </div>
               <div class="analytics-trend-controls">
                 <label class="field-group" for="analyticsDeviceSelect">
@@ -238,10 +242,37 @@
               <article class="analytics-chart-card">
                 <div class="analytics-chart-title">
                   <div>
-                    <span>Annual Statistics</span>
+                    <span>Parameter Trend</span>
                     <strong id="analyticsAnnualChartTitle">Monthly average</strong>
                   </div>
                   <span class="analytics-chart-key"><i class="analytics-line-key annual"></i>Average and range</span>
+                </div>
+                <div class="analytics-trend-range-controls">
+                  <label class="field-group" for="analyticsTrendRangeSelect">
+                    <span class="field-label">Date Range</span>
+                    <select id="analyticsTrendRangeSelect" class="input-control">
+                      <option value="report">Generated Report</option>
+                      <option value="today">Today</option>
+                      <option value="yesterday">Yesterday</option>
+                      <option value="thismonth">This Month</option>
+                      <option value="lastmonth">Last Month</option>
+                      <option value="last7">Last 7 Days</option>
+                      <option value="last30">Last 30 Days</option>
+                      <option value="last6">Last 6 Months</option>
+                      <option value="last365">Last 365 Days</option>
+                      <option value="lastyear">Last Year (1/1 to 1/1)</option>
+                      <option value="custom">Custom</option>
+                    </select>
+                  </label>
+                  <label class="field-group analytics-trend-custom hidden" for="analyticsTrendStartDate">
+                    <span class="field-label">Start Date</span>
+                    <input id="analyticsTrendStartDate" class="input-control" type="date">
+                  </label>
+                  <label class="field-group analytics-trend-custom hidden" for="analyticsTrendEndDate">
+                    <span class="field-label">End Date</span>
+                    <input id="analyticsTrendEndDate" class="input-control" type="date">
+                  </label>
+                  <button id="loadAnalyticsTrendButton" class="secondary-button" type="button">Load Trends</button>
                 </div>
                 <div id="analyticsAnnualChart" class="analytics-chart" aria-live="polite"></div>
               </article>
@@ -307,6 +338,7 @@
               <div id="analyticsDeviceRanking" class="analytics-ranking-list"></div>
             </section>
 
+            <p id="analyticsPqStatus" class="analytics-trend-message" role="status"></p>
             <section class="analytics-panel analytics-pq-panel">
               <div class="analytics-panel-heading">
                 <div>
@@ -339,7 +371,7 @@
                 <p class="analytics-eyebrow">Group comparison</p>
                 <h3>Compliance by Electrical Group</h3>
               </div>
-              <span class="analytics-legend"><i class="analytics-dot pass"></i>Compliance rate includes amber warnings</span>
+              <span class="analytics-legend"><i class="analytics-dot pass"></i>Compliance rate includes yellow warnings</span>
             </div>
             <div class="table-wrap">
               <table class="report-table analytics-table">
@@ -516,6 +548,7 @@
           <button id="transformerMappingTab" class="config-module-tab" type="button" role="tab" aria-selected="false" aria-controls="transformerMappingPanel">Transformer Mapping</button>
           <button id="reportLinksTab" class="config-module-tab" type="button" role="tab" aria-selected="false" aria-controls="reportLinksPanel">Report Links</button>
           <button id="billingConfigurationTab" class="config-module-tab" type="button" role="tab" aria-selected="false" aria-controls="billingConfigurationPanel">Billing Configuration</button>
+          <button id="scheduledReportsTab" class="config-module-tab" type="button" role="tab" aria-selected="false" aria-controls="scheduledReportsPanel">Scheduled Reports</button>
         </div>
 
         <section id="deviceManagementPanel" class="config-module-panel" role="tabpanel" aria-labelledby="deviceManagementTab">
@@ -870,6 +903,52 @@
                 <button id="saveBillingConfigurationButton" class="generate-button" type="button">Save Billing Configuration</button>
               </div>
             </section>
+          </div>
+        </section>
+        <section id="scheduledReportsPanel" class="config-module-panel hidden" role="tabpanel" aria-labelledby="scheduledReportsTab">
+          <div class="schedule-workspace">
+          <aside class="config-card schedule-library">
+            <div class="schedule-library-header"><div><h3>Report Library</h3><p class="config-copy">Select a draft to edit its report and email.</p></div><button id="newScheduleDraft" class="secondary-button" type="button">New</button></div>
+            <div id="scheduleDraftList" class="schedule-library-list"></div>
+          </aside>
+          <section class="config-card schedule-editor">
+            <h3 id="scheduleEditorTitle">New Report Draft</h3>
+            <p class="config-copy">Drafts only: scheduled report generation and email delivery are not installed. No emails will be sent.</p>
+            <h4>Recipient Address Book</h4>
+            <label class="field-group">Saved email addresses (one per line)<textarea id="recipientAddressBook" class="input-control" rows="4"></textarea></label>
+            <div class="config-actions"><button id="saveRecipientAddressBook" class="secondary-button" type="button">Save Address Book</button></div>
+            <form id="scheduleDraftForm">
+              <div class="billing-manual-grid">
+                <label class="field-group">Name<input id="scheduleName" class="input-control" required maxlength="120"></label>
+                <label class="field-group">Frequency<select id="scheduleFrequency" class="input-control"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></label>
+                <label class="field-group">Time (Malaysia)<input id="scheduleTime" class="input-control" type="time" value="08:00" required></label>
+                <label class="field-group">Day (weekly: 1 Monday–7 Sunday; monthly: 1–28)<input id="scheduleDay" class="input-control" type="number" min="1" max="28" value="1" required></label>
+                <label class="field-group">Scope<select id="scheduleScopeType" class="input-control"><option value="devices">Devices</option><option value="substations">Substations</option><option value="main-intakes">Main Intakes</option></select></label>
+                <div class="field-group"><span class="field-label">Select devices or groups</span><input id="scheduleScopeSearch" class="input-control" type="search" placeholder="Search devices or groups"><div id="scheduleScopeIds" class="schedule-checklist" role="group" aria-label="Devices or groups"></div><span id="scheduleScopeCount" class="config-copy"></span></div>
+                <div class="field-group"><span class="field-label">Saved recipients</span><input id="scheduleRecipientSearch" class="input-control" type="search" placeholder="Search saved recipients"><div id="scheduleSavedRecipients" class="schedule-checklist" role="group" aria-label="Saved recipients"></div></div>
+                <label class="field-group">Additional recipients (comma separated)<input id="scheduleRecipients" class="input-control"></label>
+                <label class="field-group">Subject<input id="scheduleSubject" class="input-control" value="{project} report - {period}" maxlength="200" required></label>
+              </div>
+              <label class="field-group">Message<textarea id="scheduleBody" class="input-control" rows="4">Please find attached the report for {group}, {period}.</textarea></label>
+              <p class="config-copy">Placeholders: {project}, {group}, {period}, {report_date}. Both attachment types are selected by default.</p>
+              <label><input id="schedulePdf" type="checkbox" checked> PDF</label>
+              <label><input id="scheduleExcel" type="checkbox" checked> Excel</label>
+              <div class="config-actions"><button id="previewScheduleScope" class="secondary-button" type="button">Preview Devices</button><button id="previewScheduleTime" class="secondary-button" type="button">Preview Next Run</button><button id="scheduleSaveButton" class="generate-button" type="submit">Save Draft</button></div>
+            </form>
+            <p id="scheduleTimePreview" class="config-copy" aria-live="polite"></p>
+            <div id="scheduleScopePreview" class="config-copy" aria-live="polite"></div>
+            <section class="schedule-collection-test">
+              <h4>Test Server Collection</h4>
+              <p class="config-copy">Select a saved draft, then request up to 31 days. This only tests collection; it does not create or email a report.</p>
+              <div class="billing-manual-grid">
+                <label class="field-group">Start date<input id="scheduleCollectionStart" class="input-control" type="date"></label>
+                <label class="field-group">End date<input id="scheduleCollectionEnd" class="input-control" type="date"></label>
+              </div>
+              <button id="testScheduleCollection" class="secondary-button" type="button">Test Collection</button>
+              <div id="scheduleCollectionStatus" class="config-copy" role="status"></div>
+            </section>
+            <p id="scheduleDraftStatus" class="config-copy" role="status"></p>
+          </section>
           </div>
         </section>
       </div>

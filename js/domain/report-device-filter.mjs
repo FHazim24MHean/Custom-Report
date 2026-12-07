@@ -35,11 +35,12 @@ export function filterReportDevicesByGroupType(
   const safeDevices = Array.isArray(devices) ? devices : [];
   if (filter === "all") return [...safeDevices];
 
-  return safeDevices.filter((device) =>
-    getReportDeviceGroupType(
-      device?.devid,
-      substationAssignments,
-      mainIntakeAssignments
-    ) === filter
-  );
+  return safeDevices.filter((device) => {
+    const key = String(device?.devid || "").trim();
+    const inSubstation = Boolean(String(substationAssignments?.[key]?.substationId || "").trim());
+    const inMainIntake = Boolean(String(mainIntakeAssignments?.[key]?.mainIntakeId || "").trim());
+    if (filter === "substation") return inSubstation;
+    if (filter === "main-intake") return inMainIntake;
+    return !inSubstation && !inMainIntake;
+  });
 }

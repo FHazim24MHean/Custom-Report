@@ -4,6 +4,11 @@ export const API_CONFIG = {
   nominalEndpointPath: "histvalues",
   nominalValueMetrics: ["U_Effective", "I_Effective"],
   nominalValuePhases: ["L1", "L2", "L3"],
+  nominalVoltageLinePairs: [
+    ["L2L1", "L1L2", "L1-L2"],
+    ["L3L2", "L2L3", "L2-L3"],
+    ["L1L3", "L3L1", "L3-L1"],
+  ],
   nominalValueTimebase: 86400,
   namedAnchor: "",
   namedRanges: {
@@ -156,7 +161,7 @@ export const EXTRA_NOMINAL_METRIC_DEFINITIONS = [
     key: "TX_PRESSURE",
     column: "TX Pressure",
     unitColumn: "TxPressureUnit",
-    unitValue: "bar",
+    unitValue: "mbar",
     unitLabel: "TX Pressure",
   },
 ];
@@ -241,5 +246,5 @@ export const POWER_QUALITY_REPORT_BASE_COLUMNS = [
   "Max. Voltage",
   "Event Type",
   "Phase",
-  "Voltage Sag",
+  "Event Voltage (Deviation)",
 ];

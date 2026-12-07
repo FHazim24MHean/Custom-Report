@@ -67,6 +67,7 @@ export function normalizeGridVisEvents(payload, defaultDeviceId = "") {
         Phase: stringValue(pickFirstDefinedValue(item, [
           "phase",
           "phaseName",
+          "input",
           "line",
           "channel",
           "event.phase",
@@ -78,7 +79,7 @@ export function normalizeGridVisEvents(payload, defaultDeviceId = "") {
           "eventDuration",
           "event.durationMs",
           "event.duration",
-        ])),
+        ]) || durationFromEventTimestamps(item.startTime, item.endTime)),
         MinVoltage: stringValue(pickFirstDefinedValue(item, [
           "minVoltage",
           "minimumVoltage",
@@ -118,6 +119,12 @@ export function isPowerQualityEvent(eventLike) {
   return POWER_QUALITY_EVENT_KEYS.has(normalizeEventTypeKey(eventType));
 }
 
+export function collectFailedEventDevices(results, deviceIds) {
+  return (Array.isArray(results) ? results : []).flatMap((result, index) => result.status === "rejected"
+    ? [{ deviceId: String(deviceIds[index]), message: String(result.reason?.message || "Request failed") }]
+    : []);
+}
+
 export function calculateRetainedVoltagePercent(minimumVoltage, nominalVoltage) {
   const minimum = finiteNumber(minimumVoltage);
   const nominal = finiteNumber(nominalVoltage);
@@ -129,10 +136,23 @@ export function calculateRetainedVoltagePercent(minimumVoltage, nominalVoltage) 
 
 function getEventList(payload) {
   if (Array.isArray(payload)) return payload;
-  for (const candidate of [payload?.events, payload?.data, payload?.items, payload?.value]) {
+  for (const candidate of [payload?.event, payload?.events, payload?.data, payload?.items, payload?.value]) {
     if (Array.isArray(candidate)) return candidate;
   }
   return [];
+}
+
+function durationFromEventTimestamps(start, end) {
+  const startText = String(start ?? "").trim();
+  const endText = String(end ?? "").trim();
+  if (!/^\d{16,}$/.test(startText) || !/^\d{16,}$/.test(endText)) return "";
+  try {
+    const difference = BigInt(endText) - BigInt(startText);
+    if (difference < 0n) return "";
+    return String((difference + 500000n) / 1000000n);
+  } catch (_error) {
+    return "";
+  }
 }
 
 function pickFirstDefinedValue(source, candidates) {

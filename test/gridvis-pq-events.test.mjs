@@ -3,9 +3,23 @@ import assert from "node:assert/strict";
 
 import {
   calculateRetainedVoltagePercent,
+  collectFailedEventDevices,
   isPowerQualityEvent,
   normalizeGridVisEvents,
 } from "../js/domain/gridvis-pq-events.mjs";
+
+test("identifies failed event requests without treating empty results as failures", () => {
+  const failures = collectFailedEventDevices([
+    { status: "fulfilled", value: [] },
+    { status: "rejected", reason: new Error("Timeout") },
+    { status: "fulfilled", value: [{ eventType: "VoltageUnder" }] },
+    { status: "rejected", reason: new Error("HTTP 500") },
+  ], ["1", "2", "3", "4"]);
+  assert.deepEqual(failures, [
+    { deviceId: "2", message: "Timeout" },
+    { deviceId: "4", message: "HTTP 500" },
+  ]);
+});
 
 test("normalizes GridVis value-wrapped event payloads", () => {
   const readings = normalizeGridVisEvents({
@@ -25,6 +39,19 @@ test("normalizes GridVis value-wrapped event payloads", () => {
   assert.equal(readings[0].metrics.EventType, "VoltageUnder");
   assert.equal(readings[0].metrics.MinVoltage, "28908.2");
   assert.equal(readings[0].metrics.Phase, "L1-L2");
+});
+
+test("normalizes GridVis event arrays with phase input and nanosecond timestamps", () => {
+  const readings = normalizeGridVisEvents({ event: [{
+    input: "L1", eventType: "VoltageUnder", min: 18.12, max: 192.26,
+    startTime: "1792232153726300060", endTime: "1792232153886409820",
+  }] }, "876");
+  assert.equal(readings.length, 1);
+  assert.equal(readings[0].metrics.Phase, "L1");
+  assert.equal(readings[0].metrics.DurationMs, "160");
+  assert.equal(readings[0].metrics.MinVoltage, "18.12");
+  assert.equal(readings[0].metrics.MaxVoltage, "192.26");
+  assert.equal(isPowerQualityEvent(readings[0]), true);
 });
 
 test("distinguishes power-quality events from operational events", () => {

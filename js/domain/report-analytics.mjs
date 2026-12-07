@@ -124,6 +124,89 @@ export function buildParameterTrend(samples = []) {
   };
 }
 
+export function getParameterTrendRangeBounds(range, startDate = "", endDate = "", now = new Date()) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let start = new Date(today);
+  let end = new Date(today);
+  if (range === "custom") {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) return null;
+    start = new Date(`${startDate}T00:00:00`);
+    end = new Date(`${endDate}T00:00:00`);
+  } else if (range === "yesterday") {
+    start.setDate(start.getDate() - 1);
+    end = new Date(start);
+  } else if (range === "thismonth") {
+    start.setDate(1);
+  } else if (range === "lastmonth") {
+    start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+    end = new Date(today.getFullYear(), today.getMonth(), 0);
+  } else if (range === "last6") {
+    const originalDay = start.getDate();
+    start.setDate(1);
+    start.setMonth(start.getMonth() - 6);
+    const lastDay = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+    start.setDate(Math.min(originalDay, lastDay));
+  } else if (range === "lastyear") {
+    start = new Date(today.getFullYear() - 1, 0, 1);
+    end = new Date(today.getFullYear(), 0, 1);
+  } else if (Object.hasOwn({ last7: 7, last30: 30, last365: 365 }, range)) {
+    start.setDate(start.getDate() - { last7: 7, last30: 30, last365: 365 }[range]);
+  } else if (range !== "today") {
+    return null;
+  }
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) return null;
+  const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  if (range === "custom" && (dateKey(start) !== startDate || dateKey(end) !== endDate)) return null;
+  return { startDate: dateKey(start), endDate: dateKey(end) };
+}
+
+export function buildRangedParameterTrend(samples = [], bounds) {
+  if (!bounds) return null;
+  const start = new Date(`${bounds.startDate}T00:00:00`);
+  const end = new Date(`${bounds.endDate}T23:59:59`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) return null;
+  const dayNumber = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+  const days = dayNumber(end) - dayNumber(start) + 1;
+  const granularity = days === 1 ? "hour" : days <= 31 ? "day" : days <= 120 ? "week" : days <= 1096 ? "month" : "year";
+  const starts = [];
+  if (granularity === "hour") {
+    for (let hour = 0; hour < 24; hour += 1) starts.push(new Date(start.getFullYear(), start.getMonth(), start.getDate(), hour));
+  } else {
+    const cursor = new Date(start);
+    if (granularity === "month") cursor.setDate(1);
+    if (granularity === "year") cursor.setMonth(0, 1);
+    while (cursor <= end) {
+      starts.push(new Date(cursor));
+      if (granularity === "day") cursor.setDate(cursor.getDate() + 1);
+      else if (granularity === "week") cursor.setDate(cursor.getDate() + 7);
+      else if (granularity === "month") cursor.setMonth(cursor.getMonth() + 1);
+      else cursor.setFullYear(cursor.getFullYear() + 1);
+    }
+  }
+  const buckets = starts.map(() => []);
+  const normalized = (Array.isArray(samples) ? samples : []).map(normalizeTrendSample)
+    .filter((sample) => sample.timestamp >= start.getTime() && sample.timestamp <= end.getTime() && Number.isFinite(sample.value));
+  normalized.forEach((sample) => {
+    const date = new Date(sample.timestamp);
+    let index;
+    if (granularity === "hour") index = date.getHours();
+    else if (granularity === "day") index = dayNumber(date) - dayNumber(start);
+    else if (granularity === "week") index = Math.floor((dayNumber(date) - dayNumber(start)) / 7);
+    else if (granularity === "month") index = (date.getFullYear() - starts[0].getFullYear()) * 12 + date.getMonth() - starts[0].getMonth();
+    else index = date.getFullYear() - starts[0].getFullYear();
+    if (buckets[index]) buckets[index].push(sample.value);
+  });
+  const label = (date) => granularity === "hour" ? `${String(date.getHours()).padStart(2, "0")}:00`
+    : granularity === "year" ? String(date.getFullYear())
+      : granularity === "month" ? monthYearShortLabel(date)
+        : `${date.getDate()} ${date.toLocaleString("en", { month: "short" })}`;
+  return {
+    granularity,
+    sampleCount: normalized.length,
+    points: starts.map((date, index) => ({ label: label(date), ...summarizeValues(buckets[index]) })),
+  };
+}
+
 export function buildPeriodComparison(samples = [], options = {}) {
   const granularity = normalizeComparisonGranularity(options.granularity);
   const primary = parseComparisonPeriod(granularity, options.primaryPeriod);

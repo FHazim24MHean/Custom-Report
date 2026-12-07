@@ -267,12 +267,16 @@ h1 {
   z-index: 3;
   margin-top: 6px;
   width: 100%;
-  max-height: 260px;
-  overflow: auto;
+  max-height: 320px;
+  overflow: hidden;
   border: 1px solid var(--line);
   background: #fff;
   border-radius: 8px;
   box-shadow: 0 10px 24px rgba(31, 41, 55, 0.12);
+}
+
+.device-search-wrap {
+  padding: 8px 8px 0;
 }
 
 .hidden {
@@ -281,12 +285,20 @@ h1 {
 
 .device-options {
   padding: 8px;
+  max-height: 260px;
+  overflow-y: auto;
 }
 
 .device-options-empty {
   padding: 12px 10px;
   color: var(--muted);
   font-size: 13px;
+}
+
+.device-options-count {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .device-option {
@@ -684,6 +696,27 @@ h1 {
   width: min(520px, 100%);
 }
 
+.analytics-trend-range-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: 8px;
+  align-items: end;
+  margin: 12px 0 4px;
+  padding: 10px;
+  border: 1px solid #d8e4e2;
+  border-radius: 10px;
+  background: #f8fbfb;
+}
+
+.analytics-trend-range-controls .secondary-button {
+  min-height: 42px;
+  white-space: nowrap;
+}
+
+.analytics-trend-range-controls .hidden {
+  display: none;
+}
+
 .analytics-chart-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -872,7 +905,8 @@ h1 {
 
 .analytics-status-legend i.warning,
 .analytics-heatmap-cell.warning {
-  background: #f59e0b;
+  background: #ffeb66;
+  color: #1f2937;
 }
 
 .analytics-status-legend i.fail,
@@ -1046,7 +1080,7 @@ h1 {
 }
 
 .analytics-ranking-row.warning .analytics-ranking-track span {
-  background: #f59e0b;
+  background: #ffeb66;
 }
 
 .analytics-ranking-row.fail .analytics-ranking-track span {
@@ -1322,6 +1356,19 @@ h1 {
   background: var(--panel);
   padding: 16px;
 }
+
+.schedule-workspace { display: grid; grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.schedule-library { position: sticky; top: 16px; }
+.schedule-library-header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.schedule-library-list { display: grid; gap: 8px; max-height: 65vh; overflow: auto; }
+.schedule-library-item { border: 1px solid #d7e2e3; border-radius: 9px; padding: 8px; background: #f8fbfa; }
+.schedule-library-item.active { border-color: #147d72; background: #e8f5f1; }
+.schedule-library-select { display: grid; gap: 5px; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; padding: 5px; cursor: pointer; }
+.schedule-library-select span { color: #526a70; font-size: 12px; }
+.schedule-library-item > button:last-child { margin-top: 5px; }
+.schedule-checklist { display: grid; align-content: start; gap: 6px; border: 1px solid #cdd9da; border-radius: 8px; background: #fff; padding: 10px; min-height: 90px; max-height: 180px; overflow: auto; }
+.schedule-checklist label { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+@media (max-width: 800px) { .schedule-workspace { grid-template-columns: 1fr; } .schedule-library { position: static; } .schedule-library-list { max-height: 240px; } }
 
 .config-header-card {
   display: flex;
@@ -1942,31 +1989,31 @@ h1 {
   border-right: 3px solid #9aa7ba;
 }
 
-.report-table td.value-pass {
+.report-table tr td.value-pass {
   background: #edfdf3;
   color: #166534;
   font-weight: 600;
 }
 
-.report-table td.value-warn {
-  background: #fff4e5;
-  color: #b54708;
+.report-table tr td.value-warn {
+  background: #ffeb66;
+  color: #1f2937;
   font-weight: 600;
 }
 
-.report-table td.value-fail {
+.report-table tr td.value-fail {
   background: #fef2f2;
   color: #b42318;
   font-weight: 600;
 }
 
-.report-table td.remark-pass {
+.report-table tr td.remark-pass {
   background: #dcfce7;
   color: #166534;
   font-weight: 700;
 }
 
-.report-table td.remark-fail {
+.report-table tr td.remark-fail {
   background: #fee2e2;
   color: #b42318;
   font-weight: 700;
@@ -2026,7 +2073,8 @@ h1 {
     width: 100%;
   }
 
-  .analytics-comparison-controls {
+  .analytics-comparison-controls,
+  .analytics-trend-range-controls {
     grid-template-columns: 1fr;
   }
 

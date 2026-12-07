@@ -38,7 +38,7 @@ export async function fetchWithRetry(url, options = {}, retryOptions = {}) {
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     if (options.signal?.aborted) throw abortError();
     try {
-      const response = await fetch(url, options);
+      const response = await (retryOptions.fetchImpl || fetch)(url, options);
       if (!retryStatuses.has(response.status) || attempt === retries) return response;
       lastError = new Error(`HTTP ${response.status}`);
       await response.body?.cancel().catch(() => {});

@@ -29,6 +29,19 @@ test("serves health, browser modules, and project configuration", async (t) => {
   }));
   const origin = `http://127.0.0.1:${server.address().port}`;
 
+  const rendered = await fetch(`${origin}/report-render`, {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ format: "pdf", report: { project: "A", devices: [{ id: "1", sections: [{ role: "table", columns: ["Device"], rows: [{ Device: "Meter" }] }] }] } }),
+  });
+  assert.equal(rendered.status, 200);
+  assert.match(rendered.headers.get("content-type"), /application\/pdf/);
+  assert.equal(Buffer.from(await rendered.arrayBuffer()).subarray(0, 5).toString(), "%PDF-");
+  const blocked = await fetch(`${origin}/report-render`, {
+    method: "POST", headers: { Origin: "http://other.example", "Content-Type": "application/json" },
+    body: JSON.stringify({ format: "pdf" }),
+  });
+  assert.equal(blocked.status, 403);
+
   const health = await fetch(`${origin}/health`).then((response) => response.json());
   assert.deepEqual(health, { status: "ok", persistence: "json" });
 

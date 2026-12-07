@@ -33,7 +33,7 @@ test("filters the report device list by assignment category", () => {
   assert.deepEqual(
     filterReportDevicesByGroupType(devices, "substation", substations, mainIntakes)
       .map((device) => device.devid),
-    ["2"]
+    ["2", "4"]
   );
   assert.deepEqual(
     filterReportDevicesByGroupType(devices, "main-intake", substations, mainIntakes)

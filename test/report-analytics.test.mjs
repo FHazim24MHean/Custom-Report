@@ -7,12 +7,14 @@ import {
   buildDeviceRankings,
   buildHourlyLoadProfile,
   buildParameterTrend,
+  buildRangedParameterTrend,
   buildPeriodComparison,
   buildPowerQualityTimeline,
   buildScopeKey,
   getAnalyticsScopeOptions,
   getComparisonPeriodBounds,
   getDefaultComparisonPeriods,
+  getParameterTrendRangeBounds,
   getRowStatus,
 } from "../js/domain/report-analytics.mjs";
 
@@ -107,6 +109,32 @@ test("returns empty trend points when parameter data is unavailable", () => {
   assert.equal(trend.sampleCount, 0);
   assert.equal(trend.annual.points.length, 12);
   assert.equal(trend.monthlyComparison.current, null);
+});
+
+test("resolves trend presets and rejects invalid custom dates", () => {
+  const now = new Date(2026, 11, 1, 12);
+  assert.deepEqual(getParameterTrendRangeBounds("last7", "", "", now), {
+    startDate: "2026-11-24", endDate: "2026-12-01",
+  });
+  assert.deepEqual(getParameterTrendRangeBounds("lastmonth", "", "", now), {
+    startDate: "2026-11-01", endDate: "2026-11-30",
+  });
+  assert.equal(getParameterTrendRangeBounds("custom", "2026-02-30", "2026-03-01", now), null);
+  assert.equal(getParameterTrendRangeBounds("custom", "2026-12-02", "2026-12-01", now), null);
+});
+
+test("buckets selected trend dates and excludes readings outside the range", () => {
+  const trend = buildRangedParameterTrend([
+    { capturedAt: "2026-11-29 10:00:00", value: 10 },
+    { capturedAt: "2026-11-30 10:00:00", value: 20 },
+    { capturedAt: "2026-11-30 12:00:00", value: 40 },
+    { capturedAt: "2026-12-01 10:00:00", value: 90 },
+  ], { startDate: "2026-11-29", endDate: "2026-11-30" });
+  assert.equal(trend.granularity, "day");
+  assert.equal(trend.sampleCount, 3);
+  assert.equal(trend.points[1].average, 30);
+  assert.equal(trend.points[1].min, 20);
+  assert.equal(trend.points[1].max, 40);
 });
 
 test("compares selected days using hourly buckets", () => {

@@ -55,6 +55,8 @@ test("keeps reports public while protecting configuration changes", async (t) =>
   const apiResponse = await fetch(`${origin}/app-api/projects/Project%20A/substations`);
   assert.equal(apiResponse.status, 200);
   assert.equal((await apiResponse.json()).substations[0].name, "SS12");
+  assert.equal((await fetch(`${origin}/app-api/projects/Project%20A/scheduled-reports`)).status, 401);
+  assert.equal((await fetch(`${origin}/app-api/projects/Project%20A/report-recipients`)).status, 401);
 
   const statusBeforeLogin = await fetch(`${origin}/auth/status`).then((response) => response.json());
   assert.deepEqual(statusBeforeLogin, { configured: true, authenticated: false, username: "" });
@@ -66,6 +68,10 @@ test("keeps reports public while protecting configuration changes", async (t) =>
   });
   assert.equal(blockedMutation.status, 401);
   assert.deepEqual(await blockedMutation.json(), { error: "Configuration login required." });
+  const blockedPreview = await fetch(`${origin}/app-api/projects/Project%20A/scheduled-report-preview`, {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ scopeType: "devices", scopeIds: ["101"] }),
+  });
+  assert.equal(blockedPreview.status, 401);
 
   const badLogin = await fetch(`${origin}/auth/login`, {
     method: "POST",
@@ -104,6 +110,43 @@ test("keeps reports public while protecting configuration changes", async (t) =>
     body: JSON.stringify({ name: "SS13" }),
   });
   assert.equal(allowedMutation.status, 201);
+  const preview = await fetch(`${origin}/app-api/projects/Project%20A/scheduled-report-preview`, {
+    method: "POST", headers: { Origin: origin, Cookie: sessionCookie, "Content-Type": "application/json" }, body: JSON.stringify({ scopeType: "devices", scopeIds: ["101"] }),
+  });
+  assert.deepEqual((await preview.json()).selectedDeviceIds, ["101"]);
+
+  const schedule = { id: "draft-1", name: "Daily", frequency: "daily", time: "08:00", day: 1, scopeType: "devices", scopeIds: ["101"], recipients: ["operator@example.com"], formats: ["pdf", "xlsx"], subject: "Report {project}", body: "Report for {period}", enabled: true };
+  const saved = await fetch(`${origin}/app-api/projects/Project%20A/scheduled-reports`, {
+    method: "PUT", headers: { Origin: origin, Cookie: sessionCookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ schedules: [schedule] }),
+  });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json())[0].enabled, false);
+  server.config.fetchImpl = async (url) => String(url).includes("/hist/values")
+    ? Response.json({ value: [] }) : new Response(null, { status: 204 });
+  const collection = await fetch(`${origin}/app-api/projects/Project%20A/scheduled-report-collection-test`, {
+    method: "POST", headers: { Origin: origin, Cookie: sessionCookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ scheduleId: "draft-1", startDate: "2026-12-01", endDate: "2026-12-01" }),
+  });
+  assert.equal(collection.status, 200);
+  const collectionResult = await collection.json();
+  assert.equal(collectionResult.complete, false);
+  assert.equal(collectionResult.unavailable[0].deviceId, "101");
+  const loaded = await fetch(`${origin}/app-api/projects/Project%20A/scheduled-reports`, { headers: { Cookie: sessionCookie } });
+  assert.equal((await loaded.json())[0].recipients[0], "operator@example.com");
+  assert.equal((await fetch(`${origin}/app-api/projects/Project%20A/scheduled-reports`)).status, 401);
+  const recipients = await fetch(`${origin}/app-api/projects/Project%20A/report-recipients`, {
+    method: "PUT", headers: { Origin: origin, Cookie: sessionCookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ recipients: ["Operator@Example.com", "operator@example.com"] }),
+  });
+  assert.deepEqual(await recipients.json(), ["operator@example.com"]);
+  assert.equal((await fetch(`${origin}/app-api/projects/Project%20A/report-recipients`)).status, 401);
+  assert.equal(JSON.stringify(await (await fetch(`${origin}/app-api/projects/Project%20A/substations`)).json()).includes("operator@example.com"), false);
+  const invalid = await fetch(`${origin}/app-api/projects/Project%20A/scheduled-reports`, {
+    method: "PUT", headers: { Origin: origin, Cookie: sessionCookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ schedules: [{ ...schedule, subject: "Report\r\nBcc: evil@example.com" }] }),
+  });
+  assert.equal(invalid.status, 400);
 
   assert.equal((await fetch(`${origin}/login.html`)).status, 404);
 });
