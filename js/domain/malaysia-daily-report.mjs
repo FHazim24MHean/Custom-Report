@@ -64,6 +64,11 @@ export function isMalaysiaMidnight(isoTime) {
 export function aggregateMalaysiaHourlyReadings(readings) {
   const groups = new Map();
   for (const reading of readings) {
+    if (reading.powerFactorPhase !== undefined) {
+      const raw = reading.metrics?.POWER_FACTOR;
+      const value = raw === null || raw === undefined || String(raw).trim() === "" ? NaN : Number(raw);
+      if (!Number.isFinite(value) || value === 0) continue;
+    }
     const instant = new Date(reading.capturedAt);
     if (!Number.isFinite(instant.getTime())) continue;
     const day = localDateKey(instant);
@@ -73,6 +78,7 @@ export function aggregateMalaysiaHourlyReadings(readings) {
         capturedAt: new Date(localDayStart(day)).toISOString(), metrics: {}, sums: new Map() });
     }
     const group = groups.get(key);
+    if (reading.powerFactorPhase !== undefined) group.powerFactorPhase = reading.powerFactorPhase;
     for (const [metric, value] of Object.entries(reading.metrics || {})) {
       if (metric.endsWith("_Min") || metric.endsWith("_Max")) {
         const number = Number(value);
@@ -93,9 +99,9 @@ export function aggregateMalaysiaHourlyReadings(readings) {
     }
   }
   return Array.from(groups.values()).map(({ sums, ...group }) => {
-    for (const [metric, { total, count }] of sums) group.metrics[metric] = (total / count).toFixed(metric === "TX_PRESSURE" ? 3 : 2);
+    for (const [metric, { total, count }] of sums) group.metrics[metric] = (total / count).toFixed(metric === "POWER_FACTOR" ? 6 : metric === "TX_PRESSURE" ? 3 : 2);
     for (const [metric, value] of Object.entries(group.metrics)) {
-      if (metric.endsWith("_Min") || metric.endsWith("_Max")) group.metrics[metric] = value.toFixed(metric.startsWith("TX_PRESSURE_") ? 3 : 2);
+      if (metric.endsWith("_Min") || metric.endsWith("_Max")) group.metrics[metric] = value.toFixed(metric.startsWith("POWER_FACTOR_") ? 6 : metric.startsWith("TX_PRESSURE_") ? 3 : 2);
     }
     return group;
   });

@@ -12,7 +12,9 @@ import {
   parseNumericValue,
 } from "/js/domain/report-math.mjs";
 import { fetchWithRetry, runTaskPool } from "/js/api/request-pool.mjs";
-import { calculateTransformerRatio, evaluateMetricValues } from "/js/domain/report-calculations.mjs";
+import { calculateTransformerRatio, evaluateMetricValues, evaluateTransformerSensor, getTransformerSensorDisplayValue, buildTransformerLoadReadings } from "/js/domain/report-calculations.mjs";
+import { batchPowerFactorDays, choosePowerFactorReadings, fetchPowerFactorBatch, fetchPowerFactorByPriority, planPowerFactorSources, withPowerFactorNativeFallback } from "/js/domain/power-factor-source.mjs";
+import { getAnalyticsThresholds } from "/js/domain/analytics-thresholds.mjs";
 import {
   buildAnalyticsSummary,
   buildComplianceHeatmap,
@@ -32,8 +34,11 @@ import { buildBillingAnalytics, selectBillingTimebase } from "/js/domain/billing
 import { planHistoricalDataExport } from "/js/domain/historical-data-export.mjs";
 import { filterColumnGroups, getColumnsWithData } from "/js/domain/table-columns.mjs";
 import { buildUserDefinedReportRequestSpecs } from "/js/domain/value-description-aliases.mjs";
+import { planTransformerSensorMappings, mergeTransformerSensorRows } from "/js/domain/transformer-sensor-mapping.mjs";
 import {
   groupDeviceTablesByDate,
+  filterReportDevicesBySide,
+  getReportDeviceNameType,
   filterReportDevicesByGroupType,
   getReportDeviceGroupType,
   normalizeReportDeviceGroupFilter,
@@ -113,6 +118,8 @@ const state = {
   configDevices: [],
   selectedDeviceIds: new Set(),
   reportGroupFilter: "all",
+  reportSideFilter: "all",
+  reportDeviceTypeFilter: "all",
   reportDeviceSearch: "",
   reportDeviceOptionEntries: [],
   reportDeviceMatches: [],
@@ -130,6 +137,7 @@ const state = {
   latestCellClasses: {},
   latestColumnGroups: [],
   latestDeviceTables: [],
+  latestSupportingDeviceTables: [],
   latestDatasetColumns: [],
   latestDatasetColumnGroups: [],
   activeDeviceTab: "",
@@ -169,6 +177,8 @@ const state = {
   latestBillingReadings: [],
   billingDataTimebase: null,
   billingDataError: "",
+  billingLoadStatus: "idle",
+  billingAbortController: null,
   activeConfigModule: "devices",
   configDeviceSearch: "",
   substationDeviceSearch: "",
@@ -179,6 +189,7 @@ const state = {
   legacyThresholdOverridesByDevice: loadThresholdOverrides(),
   substationMappingsByProject: loadSubstationMappings(),
   transformerMappingsByProject: {},
+  transformerSensorMappingsByProject: {},
   billingConfigurationsByProject: {},
   legacyTransformerMappings: loadTransformerMappings(),
   reportLinks: [],
@@ -197,6 +208,8 @@ const state = {
 const projectSelect = document.getElementById("projectSelect");
 const refreshProjectsButton = document.getElementById("refreshProjectsButton");
 const reportGroupFilterSelect = document.getElementById("reportGroupFilterSelect");
+const reportSideFilterSelect = document.getElementById("reportSideFilterSelect");
+const reportDeviceTypeFilterSelect = document.getElementById("reportDeviceTypeFilterSelect");
 const deviceDropdown = document.getElementById("deviceDropdown");
 const deviceDropdownButton = document.getElementById("deviceDropdownButton");
 const deviceDropdownMenu = document.getElementById("deviceDropdownMenu");
@@ -268,6 +281,7 @@ const analyticsMonthlyChartTitle = document.getElementById("analyticsMonthlyChar
 const analyticsMonthlyLegend = document.getElementById("analyticsMonthlyLegend");
 const analyticsMonthlyChart = document.getElementById("analyticsMonthlyChart");
 const analyticsTrendMessage = document.getElementById("analyticsTrendMessage");
+const analyticsTrendLegend = document.getElementById("analyticsTrendLegend");
 const analyticsComparisonGranularitySelect = document.getElementById("analyticsComparisonGranularitySelect");
 const analyticsPrimaryPeriodInput = document.getElementById("analyticsPrimaryPeriodInput");
 const analyticsComparisonPeriodInput = document.getElementById("analyticsComparisonPeriodInput");
@@ -302,6 +316,7 @@ const billingAfaRateInput = document.getElementById("billingAfaRateInput");
 const recalculateBillingButton = document.getElementById("recalculateBillingButton");
 const billingKpis = document.getElementById("billingKpis");
 const billingAvailabilityMessage = document.getElementById("billingAvailabilityMessage");
+const retryBillingButton = document.getElementById("retryBillingButton");
 const billingTableBody = document.getElementById("billingTableBody");
 const configProjectSummary = document.getElementById("configProjectSummary");
 const configMetricForm = document.getElementById("configMetricForm");
@@ -335,6 +350,11 @@ const resetConfigSelectionButton = document.getElementById("resetConfigSelection
 const transformerHtDeviceSelect = document.getElementById("transformerHtDeviceSelect");
 const transformerLvDeviceSelect = document.getElementById("transformerLvDeviceSelect");
 const addTransformerMappingButton = document.getElementById("addTransformerMappingButton");
+const sensorHvtSelect = document.getElementById("sensorHvtSelect");
+const sensorTemperatureSelect = document.getElementById("sensorTemperatureSelect");
+const sensorPressureSelect = document.getElementById("sensorPressureSelect");
+const saveSensorMappingButton = document.getElementById("saveSensorMappingButton");
+const sensorMappingList = document.getElementById("sensorMappingList");
 const transformerMappingList = document.getElementById("transformerMappingList");
 const deviceManagementTab = document.getElementById("deviceManagementTab");
 const substationManagementTab = document.getElementById("substationManagementTab");
@@ -392,6 +412,9 @@ const billingConfigPeakEndInput = document.getElementById("billingConfigPeakEndI
 const billingConfigPeakDays = document.getElementById("billingConfigPeakDays");
 const billingConfigHint = document.getElementById("billingConfigHint");
 const saveBillingConfigurationButton = document.getElementById("saveBillingConfigurationButton");
+const customReportGroupsByProject = {};
+let editingCustomReportGroupId = "";
+const customReportGroupSelection = new Set();
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
@@ -520,11 +543,15 @@ function bindEvents() {
     readBillingTariffInputs();
     renderBillingAnalytics();
   });
+  retryBillingButton.addEventListener("click", () => { void loadBillingForReport(true); });
 
   deviceManagementTab.addEventListener("click", () => setActiveConfigModule("devices"));
   substationManagementTab.addEventListener("click", () => setActiveConfigModule("substations"));
   mainIntakeManagementTab.addEventListener("click", () => setActiveConfigModule("main-intakes"));
   transformerMappingTab.addEventListener("click", () => setActiveConfigModule("transformers"));
+  document.querySelectorAll(".mapping-device-search").forEach((input) => {
+    input.addEventListener("input", () => filterMappingDeviceOptions(input));
+  });
   reportLinksTab.addEventListener("click", () => setActiveConfigModule("report-links"));
   billingConfigurationTab.addEventListener("click", () => setActiveConfigModule("billing"));
   scheduledReportsTab.addEventListener("click", () => { setActiveConfigModule("schedules"); void loadScheduleDrafts(); });
@@ -589,8 +616,25 @@ function bindEvents() {
     renderDeviceOptions();
   });
 
+  reportSideFilterSelect.addEventListener("change", (event) => {
+    state.reportSideFilter = event.target.value;
+    state.reportDeviceSearch = "";
+    deviceSearchInput.value = "";
+    pruneSelectedReportDevicesToFilter();
+    renderDeviceOptions();
+  });
+
+  reportDeviceTypeFilterSelect.addEventListener("change", (event) => {
+    state.reportDeviceTypeFilter = event.target.value;
+    state.reportDeviceSearch = "";
+    deviceSearchInput.value = "";
+    pruneSelectedReportDevicesToFilter();
+    renderDeviceOptions();
+  });
+
   configProjectSelect.addEventListener("change", async (event) => {
     state.configProjectName = String(event.target.value || "");
+    resetCustomReportGroup();
     state.substationDeviceSearch = "";
     state.mainIntakeDeviceSearch = "";
     substationDeviceSearch.value = "";
@@ -685,6 +729,13 @@ function bindEvents() {
     resetConfigSelectionButton.addEventListener("click", clearThresholdConfigForSelectedDevices);
   }
   addTransformerMappingButton.addEventListener("click", saveTransformerMapping);
+  saveSensorMappingButton.addEventListener("click", saveSensorMapping);
+  sensorHvtSelect.addEventListener("change", () => {
+    const mappings = state.transformerSensorMappingsByProject[state.configProjectName] || [];
+    const mapping = mappings.find((item) => String(item.deviceId) === sensorHvtSelect.value);
+    sensorTemperatureSelect.value = mapping?.temperatureDeviceId || "";
+    sensorPressureSelect.value = mapping?.pressureDeviceId || "";
+  });
   reportLinkSlugInput.addEventListener("input", () => {
     state.reportLinkSlugEdited = true;
   });
@@ -693,8 +744,17 @@ function bindEvents() {
   });
   reportLinkGroupTypeSelect.addEventListener("change", () => {
     renderReportLinkGroupOptions("");
+    updateReportLinkSideControl();
     suggestReportLinkSlug();
   });
+  document.getElementById("customReportGroupSearch").addEventListener("input", renderCustomReportGroupDevices);
+  document.getElementById("customReportGroupSelectAll").addEventListener("click", () => {
+    document.querySelectorAll("#customReportGroupDevices input[type=checkbox]").forEach((input) => customReportGroupSelection.add(input.value));
+    renderCustomReportGroupDevices();
+  });
+  document.getElementById("customReportGroupClear").addEventListener("click", () => { customReportGroupSelection.clear(); renderCustomReportGroupDevices(); });
+  document.getElementById("customReportGroupCancel").addEventListener("click", resetCustomReportGroup);
+  document.getElementById("customReportGroupSave").addEventListener("click", saveCustomReportGroup);
   reportLinkGroupSelect.addEventListener("change", suggestReportLinkSlug);
   reportLinkSideSelect.addEventListener("change", suggestReportLinkSlug);
   reportLinkRangeSelect.addEventListener("change", renderReportLinkCustomDates);
@@ -1164,6 +1224,7 @@ function setActiveResultTab(tabId) {
   state.activeResultTab = safeTabId;
   renderResultWorkspace();
   if (safeTabId === "analytics") void loadSelectedAnalyticsComparison();
+  if (safeTabId === "billing") void loadBillingForReport();
 }
 
 function renderResultWorkspace() {
@@ -1193,7 +1254,55 @@ function renderResultWorkspace() {
     renderAnalyticsPage();
     if (!state.analyticsYearPq) void loadAnalyticsYearPowerQuality();
   }
-  if (state.activeResultTab === "billing") renderBillingAnalytics();
+  if (state.activeResultTab === "billing") {
+    if (state.billingLoadStatus === "ready" || state.billingLoadStatus === "error") renderBillingAnalytics();
+    else renderBillingLoadingState();
+  }
+}
+
+function renderBillingLoadingState() {
+  billingContext.textContent = "Loading billing intervals for the generated report...";
+  billingAvailabilityMessage.textContent = "Loading billing data from GridVis...";
+  billingAvailabilityMessage.classList.remove("warning");
+  retryBillingButton.classList.add("hidden");
+  recalculateBillingButton.disabled = true;
+  document.getElementById("billingKpis").replaceChildren();
+  document.getElementById("billingTableBody").replaceChildren();
+}
+
+async function loadBillingForReport(force = false) {
+  const session = state.reportSession;
+  if (!session || session.reportType !== "histvalues" || state.billingLoadStatus === "loading" || (!force && state.billingLoadStatus !== "idle")) return;
+  state.billingAbortController?.abort();
+  const controller = new AbortController();
+  state.billingAbortController = controller;
+  state.billingLoadStatus = "loading";
+  state.latestBillingSummary = null;
+  state.latestBillingRows = [];
+  if (state.activeResultTab === "billing") renderBillingLoadingState();
+  try {
+    const result = await fetchBillingIntervalReadings(session.projectName, session.deviceIds, { type: "histvalues", range: session.range, startDate: session.startDate, endDate: session.endDate, malaysiaDaily: true, windowOverride: session.billingWindow, signal: controller.signal }, { timebase: session.billingTimebase });
+    if (state.reportSession !== session || controller.signal.aborted) return;
+    state.latestBillingReadings = result.readings;
+    state.billingDataTimebase = result.timebase;
+    state.billingTariff.touDataAvailable = Number(result.timebase) > 0 && Number(result.timebase) <= 900;
+    state.billingDataError = result.warning;
+    state.billingLoadStatus = "ready";
+  } catch (error) {
+    if (state.reportSession !== session || controller.signal.aborted) return;
+    state.latestBillingReadings = [];
+    state.billingDataTimebase = null;
+    state.billingTariff.touDataAvailable = false;
+    state.billingDataError = error.message;
+    state.billingLoadStatus = "error";
+    console.warn("Billing interval fetch failed; using report aggregates:", error);
+  } finally {
+    if (state.billingAbortController === controller) state.billingAbortController = null;
+    if (state.reportSession === session && !controller.signal.aborted) {
+      recalculateBillingButton.disabled = false;
+      if (state.activeResultTab === "billing") renderBillingAnalytics();
+    }
+  }
 }
 
 function renderAnalyticsPage() {
@@ -1359,6 +1468,7 @@ function renderAnalyticsTrends() {
   const metric = availableMetrics.find((item) => item.key === state.analyticsMetricKey);
   syncAnalyticsTrendRangeControls();
   if (!selectedTable || !metric) {
+    analyticsTrendLegend.innerHTML = '<span><i class="analytics-line-key annual"></i>Average and range</span>';
     analyticsAnnualChartTitle.textContent = "Monthly average";
     analyticsMonthlyChartTitle.textContent = "Choose two periods";
     analyticsMonthlyLegend.innerHTML = "";
@@ -1370,6 +1480,17 @@ function renderAnalyticsTrends() {
   }
 
   const reportSamples = getAnalyticsTrendSamples(selectedTable, metric);
+  const voltageClass = metric.key === "V_AVG" ? getAnalyticsVoltageClass(selectedTable.deviceId) : "";
+  const tolerance = metric.key === "V_AVG" ? VOLTAGE_CLASS_TOLERANCES[voltageClass] : getMetricTolerance(metric.key, { deviceId: selectedTable.deviceId });
+  let thresholdMetric = metric;
+  if (["TX_PRESSURE", "TX_TEMPERATURE"].includes(metric.key)) {
+    const units = new Set((selectedTable.rows || []).filter((row) => Number.isFinite(parseNumericValue(row?.[metric.key]))).map((row) => String(row?.[metric.unitColumn] || "").trim().toLowerCase()));
+    thresholdMetric = { ...metric, unit: units.size === 1 ? [...units][0] : "" };
+  }
+  const trendThresholds = getAnalyticsThresholds(thresholdMetric, tolerance, voltageClass);
+  analyticsTrendLegend.innerHTML = '<span><i class="analytics-line-key annual"></i>Average and range</span>' + trendThresholds.map((threshold) =>
+    `<span><i class="analytics-line-key threshold ${threshold.level === "warning" ? "threshold-warning" : ""}"></i>${escapeHtml(threshold.label)}: ${escapeHtml(formatCompactNumber(threshold.value, 6))}${metric.unit ? ` ${escapeHtml(metric.unit)}` : ""}</span>`
+  ).join("");
   const isReportRange = state.analyticsTrendRange === "report";
   const bounds = isReportRange ? null : getParameterTrendRangeBounds(
     state.analyticsTrendRange, state.analyticsTrendStartDate, state.analyticsTrendEndDate
@@ -1395,6 +1516,7 @@ function renderAnalyticsTrends() {
       xLabels: trendPoints.map((point) => point.label),
       series: [{ label: "Average", color: "#0f766e", values: trendPoints.map((point) => point.average) }],
       ranges: trendPoints.map((point) => ({ min: point.min, max: point.max })),
+      thresholds: trendThresholds,
       decimals: metric.decimals,
       unit: metric.unit,
       compactDayLabels: trendPoints.length > 15,
@@ -1703,7 +1825,7 @@ async function fetchAnalyticsComparisonSamples(projectName, deviceId, metric, bo
     });
     if (filters.timebase === 86400) {
       return fetchNominalReportReadings(requestUrl, projectName, deviceId, filters,
-        requestSpec.queryValue, requestSpec.metricName, requestSpec.phase);
+        requestSpec.queryValue, requestSpec.metricName, requestSpec.phase, requestSpec.nativeTimebases);
     }
     const xmlText = await getText(requestUrl, "application/xml");
     return normalizeNominalValueXml(xmlText, deviceId, requestSpec.metricName, requestSpec.phase);
@@ -1712,9 +1834,9 @@ async function fetchAnalyticsComparisonSamples(projectName, deviceId, metric, bo
   if (settled.every((item) => item.status === "rejected")) {
     throw settled[0].reason;
   }
-  const readings = settled
+  const readings = choosePowerFactorReadings(settled
     .filter((item) => item.status === "fulfilled")
-    .flatMap((item) => item.value);
+    .flatMap((item) => item.value));
   if (!readings.length) return [];
   return buildAnalyticsSamplesFromReadings(readings, metric);
 }
@@ -1939,6 +2061,7 @@ function renderAnalyticsLoadProfile() {
   );
   const loadMetric = ANALYTICS_TREND_METRICS.find((metric) => metric.key === "LOAD_PERCENT");
   const profile = buildHourlyLoadProfile(getAnalyticsTrendSamples(selectedTable, loadMetric));
+  analyticsLoadProfileChart.closest(".analytics-load-panel").classList.toggle("hidden", !selectedTable || !profile.sampleCount);
   analyticsLoadProfileTitle.textContent = selectedTable
     ? `${selectedTable.label || getDeviceDisplayName(selectedTable.deviceId)} | Load by hour`
     : "Select a device with load data";
@@ -1995,16 +2118,16 @@ function renderAnalyticsLineChart(container, options) {
   const xLabels = Array.isArray(options?.xLabels) ? options.xLabels : [];
   const series = Array.isArray(options?.series) ? options.series : [];
   const ranges = Array.isArray(options?.ranges) ? options.ranges : [];
-  const thresholds = (Array.isArray(options?.thresholds) ? options.thresholds : []).filter(Number.isFinite);
-  const values = [
+  const thresholds = (Array.isArray(options?.thresholds) ? options.thresholds : []).map((item) => typeof item === "number" ? { value: item, label: "Voltage limit", level: "critical" } : item).filter((item) => Number.isFinite(item?.value));
+  const measuredValues = [
     ...series.flatMap((item) => item.values || []),
     ...ranges.flatMap((range) => [range?.min, range?.max]),
-    ...thresholds,
   ].filter(Number.isFinite);
-  if (!values.length || !xLabels.length) {
+  if (!measuredValues.length || !xLabels.length) {
     renderAnalyticsChartEmpty(container, "No values are available for this chart period.");
     return;
   }
+  const values = [...measuredValues, ...thresholds.map((item) => item.value)];
 
   let yMin = Math.min(...values);
   let yMax = Math.max(...values);
@@ -2040,8 +2163,8 @@ function renderAnalyticsLineChart(container, options) {
     return `<g class="analytics-chart-range"><line x1="${x}" y1="${yAt(range.max)}" x2="${x}" y2="${yAt(range.min)}"/><line x1="${x - 4}" y1="${yAt(range.max)}" x2="${x + 4}" y2="${yAt(range.max)}"/><line x1="${x - 4}" y1="${yAt(range.min)}" x2="${x + 4}" y2="${yAt(range.min)}"/></g>`;
   }).join("");
 
-  const thresholdMarks = thresholds.map((value) =>
-    `<line x1="${margin.left}" y1="${yAt(value)}" x2="${width - margin.right}" y2="${yAt(value)}" stroke="#b42318" stroke-width="2" stroke-dasharray="6 5"><title>${escapeHtml(`Voltage limit: ${formatValue(value)}`)}</title></line>`
+  const thresholdMarks = thresholds.map(({ value, label, level }) =>
+    `<line x1="${margin.left}" y1="${yAt(value)}" x2="${width - margin.right}" y2="${yAt(value)}" stroke="${level === "warning" ? "#b76a00" : "#b42318"}" stroke-width="2" stroke-dasharray="6 5"><title>${escapeHtml(`${label || "Threshold"}: ${formatValue(value)}`)}</title></line>`
   ).join("");
 
   const seriesMarkup = series.map((item) => {
@@ -2242,13 +2365,14 @@ function applyEffectiveBillingTariffToInputs(projectName) {
 function buildBillingMeterSeries() {
   const intervalRowsByDevice = buildBillingRowsByDevice(state.latestBillingReadings);
   const useIntervalRows = intervalRowsByDevice.size > 0;
+  const projectName = state.reportSession?.projectName || state.projectName;
   return (Array.isArray(state.latestDeviceTables) ? state.latestDeviceTables : []).map((deviceTable) => {
     const deviceId = String(deviceTable?.deviceId || "");
-    const mainIntake = isDeviceAssignedToMainIntake(deviceId);
+    const mainIntake = isDeviceAssignedToMainIntake(deviceId, projectName);
     const groupType = mainIntake ? "main-intake" : "substation";
     const groupName = mainIntake
-      ? getProjectAssignedMainIntake(state.projectName, deviceId)
-      : getProjectAssignedSubstation(state.projectName, deviceId);
+      ? getProjectAssignedMainIntake(projectName, deviceId)
+      : getProjectAssignedSubstation(projectName, deviceId);
     return {
       deviceId,
       deviceName: String(deviceTable?.label || getDeviceDisplayName(deviceId)),
@@ -2331,6 +2455,7 @@ function renderBillingAnalytics() {
       ? `${unavailableText} Enter tariff rates and recalculate to estimate charges.${sourceWarning}`
       : `${unavailableText}${sourceWarning}`;
   billingAvailabilityMessage.classList.toggle("warning", summary.unavailableMeterCount > 0 || summary.touBreakdownUnavailable);
+  retryBillingButton.classList.toggle("hidden", state.billingLoadStatus !== "error");
 }
 
 function renderBillingKpis(summary) {
@@ -3055,6 +3180,7 @@ function normalizeSubstationApiConfig(projectName, payload) {
         htDeviceId,
         lvDeviceId,
         label: String(mapping?.label || "").trim(),
+        ratedKva: mapping?.ratedKva ?? null,
       };
     })
     .filter(Boolean);
@@ -3075,9 +3201,11 @@ function normalizeSubstationApiConfig(projectName, payload) {
 function applyProjectConfigurationPayload(projectName, payload) {
   const safeProjectName = String(projectName || "").trim();
   const config = normalizeSubstationApiConfig(safeProjectName, payload);
+  customReportGroupsByProject[safeProjectName] = Array.isArray(payload?.customReportGroups) ? payload.customReportGroups : [];
   setProjectSubstationConfig(safeProjectName, config);
   state.thresholdOverridesByProject[safeProjectName] = config.thresholdOverridesByDevice;
   state.transformerMappingsByProject[safeProjectName] = config.transformerMappings;
+  state.transformerSensorMappingsByProject[safeProjectName] = Array.isArray(payload?.transformerSensorMappings) ? payload.transformerSensorMappings : [];
   state.billingConfigurationsByProject[safeProjectName] = config.billingConfiguration;
   return config;
 }
@@ -3190,8 +3318,9 @@ function isDeviceAssignedToMainIntake(deviceId, projectName = state.projectName)
 
 function buildMainIntakeReportRows(projectName) {
   const includeDate = shouldIncludeDateColumn();
-  return groupDeviceTablesByDate(state.latestDeviceTables).flatMap(({ date, deviceTables }) =>
-    buildMainIntakeRowsForDate(projectName, deviceTables).map((row) =>
+  const selectedIds = new Set(state.latestDeviceTables.map((table) => String(table.deviceId)));
+  return groupDeviceTablesByDate([...state.latestDeviceTables, ...state.latestSupportingDeviceTables]).flatMap(({ date, deviceTables }) =>
+    buildMainIntakeRowsForDate(projectName, deviceTables, selectedIds).map((row) =>
       includeDate ? { ...row, Date: date } : row
     )
   ).sort((left, right) =>
@@ -3201,7 +3330,7 @@ function buildMainIntakeReportRows(projectName) {
   );
 }
 
-function buildMainIntakeRowsForDate(projectName, deviceTables) {
+function buildMainIntakeRowsForDate(projectName, deviceTables, selectedIds = null) {
   const safeProjectName = String(projectName || "").trim();
   if (!safeProjectName) {
     return [];
@@ -3242,6 +3371,7 @@ function buildMainIntakeRowsForDate(projectName, deviceTables) {
   const rows = [];
 
   Object.entries(assignments).forEach(([deviceId, assignment]) => {
+    if (selectedIds && !selectedIds.has(String(deviceId))) return;
     const mainIntakeName = String(assignment?.mainIntakeName || "").trim();
     if (!mainIntakeName) {
       return;
@@ -3289,12 +3419,8 @@ function buildMainIntakeRowsForDate(projectName, deviceTables) {
         "LV Current Unbalance",
         { deviceId }
       ),
-      "TX Voltage Ratio": evaluateSingleMetricCompliance(
-        latestMetrics,
-        "TRANSFORMATION_RATIO",
-        "TX Voltage Ratio",
-        { deviceId }
-      ),
+      "TX Temperature": evaluateTransformerSensor(latestMetrics, "TX_TEMPERATURE"),
+      "TX Pressure": evaluateTransformerSensor(latestMetrics, "TX_PRESSURE"),
     };
 
     rows.push({
@@ -3318,12 +3444,9 @@ function buildMainIntakeRowsForDate(projectName, deviceTables) {
         { showFailureDetails: true, voltageBreachesOnly: true }
       )),
       Load: formatMainIntakeMetricPercent(latestMetrics?.LOAD_PERCENT),
-      "LV MSB Temp (from PLC)": NON_POWER_DATA_PLACEHOLDER,
       "LV Power Factor": formatMainIntakeMetricNumber(latestMetrics?.POWER_FACTOR, 2),
       "LV Voltage Unbalance": formatMainIntakeMetricPercent(latestMetrics?.V_UNBALANCE),
       "LV Current Unbalance": formatMainIntakeMetricPercent(latestMetrics?.A_UNBALANCE),
-      "TX Voltage Ratio": formatMainIntakeMetricNumber(latestMetrics?.TRANSFORMATION_RATIO, 3),
-      "TX Oil Pressure": NON_POWER_DATA_PLACEHOLDER,
       "TX Temperature": formatMappedReportMetric(
         latestMetrics,
         "TX_TEMPERATURE",
@@ -3657,9 +3780,67 @@ function slugifyReportLinkPart(value) {
 }
 
 function getReportLinkGroups(groupType = reportLinkGroupTypeSelect.value) {
+  if (groupType === "custom") return customReportGroupsByProject[state.configProjectName] || [];
   return groupType === "main-intake"
     ? getProjectMainIntakes(state.configProjectName)
     : getProjectSubstations(state.configProjectName);
+}
+
+function updateReportLinkSideControl() {
+  const custom = reportLinkGroupTypeSelect.value === "custom";
+  reportLinkSideSelect.disabled = custom;
+  reportLinkSideSelect.value = custom ? "ALL" : (reportLinkSideSelect.value === "LV" ? "LV" : "HT");
+}
+
+function renderCustomReportGroupDevices() {
+  const container = document.getElementById("customReportGroupDevices");
+  const query = document.getElementById("customReportGroupSearch").value.trim().toLowerCase();
+  container.replaceChildren();
+  for (const device of state.configDevices || []) {
+    const id = String(device.devid);
+    const label = `${getPreferredDeviceLabel(device, { projectName: state.configProjectName })} (${id})`;
+    if (!label.toLowerCase().includes(query)) continue;
+    const entry = document.createElement("label");
+    entry.className = "config-device-item";
+    const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.value = id; checkbox.checked = customReportGroupSelection.has(id);
+    checkbox.addEventListener("change", () => checkbox.checked ? customReportGroupSelection.add(id) : customReportGroupSelection.delete(id));
+    const text = document.createElement("span"); text.textContent = label;
+    entry.append(checkbox, text); container.append(entry);
+  }
+}
+
+function resetCustomReportGroup() {
+  editingCustomReportGroupId = ""; customReportGroupSelection.clear();
+  document.getElementById("customReportGroupName").value = "";
+  document.getElementById("customReportGroupSearch").value = "";
+  renderCustomReportGroupDevices();
+}
+
+function renderCustomReportGroups() {
+  renderCustomReportGroupDevices();
+  const list = document.getElementById("customReportGroupList"); list.replaceChildren();
+  for (const group of customReportGroupsByProject[state.configProjectName] || []) {
+    const row = document.createElement("div"); row.className = "mapping-row";
+    const label = document.createElement("span"); label.textContent = `${group.name} (${group.deviceIds.length} devices)`;
+    const edit = makeReportLinkAction("Edit", () => {
+      editingCustomReportGroupId = group.id; customReportGroupSelection.clear(); group.deviceIds.forEach((id) => customReportGroupSelection.add(String(id)));
+      document.getElementById("customReportGroupName").value = group.name; renderCustomReportGroupDevices();
+    });
+    const remove = makeReportLinkAction("Delete", async () => {
+      if (!window.confirm(`Delete custom group ${group.name}?`)) return;
+      try { const payload = await requestJson(buildAppApiPath("projects", state.configProjectName, "custom-report-groups", group.id), { method: "DELETE" }); applyProjectConfigurationPayload(state.configProjectName, payload); resetCustomReportGroup(); renderReportLinkControls(); }
+      catch (error) { setStatus(`Could not delete group: ${error.message}`, true); }
+    });
+    row.append(label, edit, remove); list.append(row);
+  }
+}
+
+async function saveCustomReportGroup() {
+  if (!state.configProjectName) { setStatus("Select a project first.", true); return; }
+  try {
+    const payload = await requestJson(buildAppApiPath("projects", state.configProjectName, "custom-report-groups"), { method: "PUT", body: { id: editingCustomReportGroupId, name: document.getElementById("customReportGroupName").value, deviceIds: [...customReportGroupSelection] } });
+    applyProjectConfigurationPayload(state.configProjectName, payload); resetCustomReportGroup(); renderReportLinkControls(); setStatus("Custom report group saved.");
+  } catch (error) { setStatus(`Could not save group: ${error.message}`, true); }
 }
 
 function renderReportLinkGroupOptions(selectedGroupId = reportLinkGroupSelect.value) {
@@ -3703,7 +3884,7 @@ function normalizeReportLinkRecord(link) {
     groupType: String(link?.groupType || ""),
     groupId: String(link?.groupId || ""),
     groupName: String(link?.groupName || ""),
-    side: normalizeElectricalSide(link?.side),
+    side: link?.groupType === "custom" ? "ALL" : normalizeElectricalSide(link?.side),
     range: String(link?.range || "today"),
     startDate: String(link?.startDate || ""),
     endDate: String(link?.endDate || ""),
@@ -3789,7 +3970,7 @@ function renderReportLinkList() {
     groupLabel.textContent = `${link.groupName || "Missing group"} | ${link.side}`;
     const options = document.createElement("div");
     options.className = "config-device-subtext";
-    options.textContent = `${link.groupType === "main-intake" ? "Main Intake" : "Substation"} | ${getReportLinkRangeLabel(link)} | ${link.reportType}${link.autorun ? " | Auto-run" : ""}`;
+    options.textContent = `${link.groupType === "custom" ? "Custom Group" : link.groupType === "main-intake" ? "Main Intake" : "Substation"} | ${getReportLinkRangeLabel(link)} | ${link.reportType}${link.autorun ? " | Auto-run" : ""}`;
     details.append(groupLabel, options);
 
     const actions = document.createElement("div");
@@ -3811,6 +3992,8 @@ function renderReportLinkList() {
 
 function renderReportLinkControls() {
   renderReportLinkGroupOptions();
+  updateReportLinkSideControl();
+  renderCustomReportGroups();
   renderReportLinkCustomDates();
   suggestReportLinkSlug();
   renderReportLinkList();
@@ -3838,6 +4021,7 @@ function editReportLink(link) {
   state.reportLinkSlugEdited = true;
   reportLinkSlugInput.value = link.slug;
   reportLinkGroupTypeSelect.value = link.groupType;
+  updateReportLinkSideControl();
   renderReportLinkGroupOptions(link.groupId);
   reportLinkGroupSelect.value = link.groupId;
   reportLinkSideSelect.value = link.side;
@@ -4677,8 +4861,7 @@ async function applyMonthlyThresholdsToSelectedDevices() {
       `${summary.appliedDeviceCount} device(s) using ${monthRange.label}.`
     );
   } catch (error) {
-    const urlHint = state.latestApiUrls[0] ? ` | URL: ${state.latestApiUrls[0]}` : "";
-    setStatus(`Monthly threshold update failed. ${error.message}${urlHint}`, true);
+    setStatus(`Monthly threshold update failed. ${error.message}`, true);
   }
 }
 
@@ -4698,8 +4881,8 @@ async function fetchMonthlyThresholdReadings(projectName, deviceIds, monthRange)
   state.latestApiUrls = [];
   const requests = [];
 
-  deviceIds.forEach((deviceId, deviceIndex) => {
-    metricDefinitions.forEach((definition, metricIndex) => {
+  deviceIds.forEach((deviceId) => {
+    metricDefinitions.forEach((definition) => {
       requests.push(
         async () => {
           const requestUrl = buildHistoryUrl(projectName, deviceId, filters, {
@@ -4707,9 +4890,6 @@ async function fetchMonthlyThresholdReadings(projectName, deviceIds, monthRange)
             phase: null,
           });
           state.latestApiUrls.push(requestUrl);
-          if (deviceIndex === 0 && metricIndex === 0) {
-            setStatus(`Calling API: ${requestUrl}`);
-          }
           const xmlText = await getText(requestUrl, "application/xml");
           return normalizeNominalValueXml(xmlText, deviceId, definition.key, "");
         }
@@ -4725,7 +4905,7 @@ async function fetchMonthlyThresholdReadings(projectName, deviceIds, monthRange)
   if (!fulfilled.length) {
     const builtUrls = state.latestApiUrls.filter(Boolean);
     if (builtUrls.length) {
-      throw new Error(`All monthly threshold requests failed. Built URL(s): ${builtUrls.join(" | ")}`);
+      console.error("All monthly threshold requests failed. Built URL(s):\n" + builtUrls.join("\n"));
     }
     throw new Error("All monthly threshold requests failed.");
   }
@@ -4896,9 +5076,18 @@ function renderTransformerDeviceOptions() {
   if (filteredDevices.some((device) => device.devid === previousLvValue)) {
     transformerLvDeviceSelect.value = previousLvValue;
   }
+  document.querySelectorAll(".mapping-device-search").forEach(filterMappingDeviceOptions);
+}
+
+function filterMappingDeviceOptions(input) {
+  const select = document.getElementById(input.dataset.select);
+  if (!select) return;
+  const query = input.value.trim().toLowerCase();
+  for (const option of select.options) option.hidden = Boolean(option.value && !option.textContent.toLowerCase().includes(query));
 }
 
 function renderTransformerMappingList() {
+  renderSensorMappings();
   transformerMappingList.innerHTML = "";
   const mappings = getProjectTransformerMappings(state.configProjectName);
   if (!mappings.length) {
@@ -4915,7 +5104,7 @@ function renderTransformerMappingList() {
     const lvLabel = getDeviceDisplayName(mapping.lvDeviceId);
     text.innerHTML = `
       <div class="config-device-name">${escapeHtml(mapping.label || `${htLabel} -> ${lvLabel}`)}</div>
-      <div class="config-device-subtext">HT: ${escapeHtml(htLabel)} | LV: ${escapeHtml(lvLabel)}</div>
+      <div class="config-device-subtext">HT: ${escapeHtml(htLabel)} | LV: ${escapeHtml(lvLabel)} | Rating: ${escapeHtml(mapping.ratedKva == null ? "Not set" : `${mapping.ratedKva} kVA`)}</div>
     `;
 
     const removeButton = document.createElement("button");
@@ -4946,9 +5135,72 @@ function renderTransformerMappingList() {
   });
 }
 
+function renderSensorMappings() {
+  const devices = Array.isArray(state.configDevices) ? state.configDevices : [];
+  for (const select of [sensorHvtSelect, sensorTemperatureSelect, sensorPressureSelect]) {
+    const previous = select.value;
+    select.replaceChildren(new Option(select === sensorHvtSelect ? "Select HVT" : "None", ""));
+    devices.forEach((device) => select.add(new Option(`${getPreferredDeviceLabel(device, { projectName: state.configProjectName })} (${device.devid})`, device.devid)));
+    if (devices.some((device) => String(device.devid) === previous)) select.value = previous;
+  }
+  document.querySelectorAll(".mapping-device-search").forEach(filterMappingDeviceOptions);
+  sensorMappingList.replaceChildren();
+  const mappings = state.transformerSensorMappingsByProject[state.configProjectName] || [];
+  if (!mappings.length) {
+    sensorMappingList.textContent = "No sensor mappings configured for this project.";
+    return;
+  }
+  const label = (id) => {
+    const device = devices.find((entry) => String(entry.devid) === String(id));
+    return device ? `${getPreferredDeviceLabel(device, { projectName: state.configProjectName })} (${id})` : id || "None";
+  };
+  mappings.forEach((mapping) => {
+    const row = document.createElement("div");
+    row.className = "mapping-row";
+    const info = document.createElement("div");
+    info.textContent = `${label(mapping.deviceId)} | Temperature: ${label(mapping.temperatureDeviceId)} | Pressure: ${label(mapping.pressureDeviceId)}`;
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.className = "secondary-button"; remove.textContent = "Remove";
+    remove.addEventListener("click", () => persistSensorMappings(mappings.filter((item) => item.deviceId !== mapping.deviceId)));
+    row.append(info, remove);
+    sensorMappingList.appendChild(row);
+  });
+}
+
+async function persistSensorMappings(mappings) {
+  try {
+    const project = state.configProjectName;
+    if (!project) throw new Error("Select a project first.");
+    const payload = await requestJson(buildAppApiPath("projects", project, "transformer-sensors"), { method: "PUT", body: { mappings } });
+    applyProjectConfigurationPayload(project, payload);
+    renderSensorMappings();
+    setStatus("Sensor mappings saved.");
+  } catch (error) {
+    setStatus(`Sensor mapping save failed. ${error.message}`, true);
+  }
+}
+
+function saveSensorMapping() {
+  const deviceId = sensorHvtSelect.value;
+  const temperatureDeviceId = sensorTemperatureSelect.value;
+  const pressureDeviceId = sensorPressureSelect.value;
+  if (!deviceId || (!temperatureDeviceId && !pressureDeviceId)) {
+    setStatus("Select an HVT and at least one sensor source.", true);
+    return;
+  }
+  const mappings = state.transformerSensorMappingsByProject[state.configProjectName] || [];
+  void persistSensorMappings([...mappings.filter((item) => item.deviceId !== deviceId), { deviceId, temperatureDeviceId, pressureDeviceId }]);
+}
+
 async function saveTransformerMapping() {
   const htDeviceId = String(transformerHtDeviceSelect.value || "").trim();
   const lvDeviceId = String(transformerLvDeviceSelect.value || "").trim();
+  const ratingInput = document.getElementById("transformerRatedKva").value.trim();
+  const ratedKva = ratingInput === "" ? null : Number(ratingInput);
+  if (ratedKva !== null && (!Number.isFinite(ratedKva) || ratedKva <= 0)) {
+    setStatus("Enter a positive transformer rating in kVA.", true);
+    return;
+  }
   if (!state.configProjectName) {
     setStatus("Select a project on the Configuration page before saving a transformer mapping.", true);
     return;
@@ -4966,16 +5218,19 @@ async function saveTransformerMapping() {
     projectName: state.configProjectName,
     htDeviceId,
     lvDeviceId,
+    ratedKva,
     label: `${getDeviceDisplayName(htDeviceId)} -> ${getDeviceDisplayName(lvDeviceId)}`,
   };
   const projectMappings = getProjectTransformerMappings(state.configProjectName);
+  if (projectMappings.some((mapping) => mapping.lvDeviceId === lvDeviceId && mapping.htDeviceId !== htDeviceId)) {
+    setStatus("This LV device is already mapped to another HT device. Remove that mapping first.", true);
+    return;
+  }
   state.transformerMappingsByProject[state.configProjectName] = projectMappings.filter(
     (mapping) =>
       !(
         mapping.projectName === state.configProjectName &&
-        (mapping.htDeviceId === htDeviceId ||
-          mapping.lvDeviceId === lvDeviceId ||
-          (mapping.htDeviceId === lvDeviceId && mapping.lvDeviceId === htDeviceId))
+        mapping.lvDeviceId === lvDeviceId
       )
   );
   state.transformerMappingsByProject[state.configProjectName].push(nextMapping);
@@ -4994,9 +5249,10 @@ function getProjectTransformerMappings(projectName = state.projectName) {
 
 function getTransformerMappingForDevice(deviceId, projectName = state.projectName) {
   const safeDeviceId = String(deviceId || "");
-  return getProjectTransformerMappings(projectName).find(
+  const matches = getProjectTransformerMappings(projectName).filter(
     (mapping) => mapping.htDeviceId === safeDeviceId || mapping.lvDeviceId === safeDeviceId
-  ) || null;
+  );
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function toggleCustomDateRange(show) {
@@ -5237,6 +5493,8 @@ function parseReportLinkRequest(search) {
     groupType = "substation";
   } else if (["main-intake", "main_intake", "mainintake", "intake"].includes(rawGroupType)) {
     groupType = "main-intake";
+  } else if (rawGroupType === "custom") {
+    groupType = "custom";
   }
 
   const autorunValue = String(params.get("autorun") || "").trim().toLowerCase();
@@ -5245,7 +5503,7 @@ function parseReportLinkRequest(search) {
     group,
     groupType,
     invalidGroupType: Boolean(rawGroupType && !groupType),
-    side: normalizeElectricalSide(params.get("side")),
+    side: groupType === "custom" ? "ALL" : normalizeElectricalSide(params.get("side")),
     rawSide: String(params.get("side") || "").trim(),
     range: String(params.get("range") || "").trim().toLowerCase(),
     startDate: String(params.get("startDate") || params.get("start") || "").trim(),
@@ -5282,6 +5540,9 @@ function findReportLinkGroups(request) {
       candidates.push({ ...group, groupType: "main-intake" });
     });
   }
+  if (request?.groupType === "custom") {
+    (customReportGroupsByProject[state.projectName] || []).forEach((group) => candidates.push({ ...group, groupType: "custom" }));
+  }
   return candidates.filter(
     (group) =>
       String(group?.id || "").trim().toLowerCase() === reference ||
@@ -5294,7 +5555,7 @@ async function applyReportLinkRequest(request) {
     return;
   }
   if (request.invalidGroupType) {
-    setStatus('Report link groupType must be "substation" or "main-intake".', true);
+    setStatus('Report link groupType must be "substation", "main-intake", or "custom".', true);
     return;
   }
   if (request.project && !findProjectByReference(request.project)) {
@@ -5325,8 +5586,11 @@ async function applyReportLinkRequest(request) {
   }
 
   const group = matchingGroups[0];
-  state.reportGroupFilter = group.groupType;
-  reportGroupFilterSelect.value = group.groupType;
+  state.reportGroupFilter = group.groupType === "custom" ? "all" : group.groupType;
+  reportGroupFilterSelect.value = state.reportGroupFilter;
+  state.reportSideFilter = group.groupType === "custom" ? "all" : request.side;
+  reportSideFilterSelect.value = state.reportSideFilter;
+  state.reportDeviceTypeFilter = "all";
   const assignments =
     group.groupType === "main-intake"
       ? getProjectMainIntakeAssignments(state.projectName)
@@ -5334,6 +5598,7 @@ async function applyReportLinkRequest(request) {
   const assignmentGroupKey = group.groupType === "main-intake" ? "mainIntakeId" : "substationId";
   const matchingDeviceIds = state.devices
     .filter((device) => {
+      if (group.groupType === "custom") return group.deviceIds.includes(String(device?.devid || ""));
       const assignment = assignments[String(device?.devid || "")];
       return (
         getReportDeviceGroupType(
@@ -5670,6 +5935,11 @@ function normalizeDevices(payload) {
 
 function renderDeviceOptions({ reuseIndex = false } = {}) {
   if (!reuseIndex) {
+    const types = [...new Set(state.devices.map(getReportDeviceNameType).filter(Boolean))].sort();
+    reportDeviceTypeFilterSelect.replaceChildren(new Option("All Categories", "all"));
+    types.forEach((type) => reportDeviceTypeFilterSelect.add(new Option(type, type)));
+    if (state.reportDeviceTypeFilter !== "all" && !types.includes(state.reportDeviceTypeFilter)) state.reportDeviceTypeFilter = "all";
+    reportDeviceTypeFilterSelect.value = state.reportDeviceTypeFilter;
     state.reportDeviceOptionEntries = getReportFilteredDevices().map((device) => {
       const preferredLabel = getPreferredDeviceLabel(device, { projectName: state.projectName });
       const groupLabel = getReportDeviceGroupLabel(device.devid);
@@ -5772,12 +6042,16 @@ function updateDeviceSummary() {
 }
 
 function getReportFilteredDevices() {
-  return filterReportDevicesByGroupType(
+  const substationAssignments = getProjectDeviceAssignments(state.projectName);
+  const mainIntakeAssignments = getProjectMainIntakeAssignments(state.projectName);
+  const grouped = filterReportDevicesByGroupType(
     state.devices,
     state.reportGroupFilter,
-    getProjectDeviceAssignments(state.projectName),
-    getProjectMainIntakeAssignments(state.projectName)
+    substationAssignments,
+    mainIntakeAssignments
   );
+  return filterReportDevicesBySide(grouped, state.reportSideFilter, substationAssignments, mainIntakeAssignments)
+    .filter((device) => state.reportDeviceTypeFilter === "all" || getReportDeviceNameType(device) === state.reportDeviceTypeFilter);
 }
 
 function pruneSelectedReportDevicesToFilter() {
@@ -5858,6 +6132,9 @@ async function onGenerateReport() {
     }
   }
 
+  state.billingAbortController?.abort();
+  state.billingAbortController = null;
+  state.billingLoadStatus = "idle";
   if (state.selectedType === "data-export") {
     await generateHistoricalDataExport();
     return;
@@ -5890,9 +6167,20 @@ async function onGenerateReport() {
       endDate: customEndDate.value,
       signal: reportAbortController.signal,
     };
+    const billingWindow = buildTimeWindowQuery({ ...filters, malaysiaDaily: true });
+    const billingTimebase = selectBillingTimebase(estimateSelectedRangeDays(filters.range, filters.startDate, filters.endDate));
 
     const selectedDeviceIds = [...state.selectedDeviceIds];
     const includesPowerQualityStage = filters.type !== "hist-events";
+    const sensorPlan = includesPowerQualityStage
+      ? planTransformerSensorMappings(state.transformerSensorMappingsByProject[state.projectName], selectedDeviceIds) : { mappings: [], ambiguous: [] };
+    const sensorIds = [...new Set(sensorPlan.mappings.map((mapping) => mapping.sensorId))];
+    const mappings = getProjectTransformerMappings(state.projectName);
+    const supportingLvIds = includesPowerQualityStage ? mappings.filter((mapping) => selectedDeviceIds.includes(mapping.htDeviceId)).map((mapping) => mapping.lvDeviceId) : [];
+    const supportingHtIds = includesPowerQualityStage ? mappings.filter((mapping) => selectedDeviceIds.includes(mapping.lvDeviceId)).map((mapping) => mapping.htDeviceId) : [];
+    const supportingTransformerIds = [...new Set([...supportingLvIds, ...supportingHtIds])].filter((id) => !selectedDeviceIds.includes(id));
+    const supportingSensorIds = [...new Set([...sensorIds, ...supportingTransformerIds])].filter((id) => !selectedDeviceIds.includes(id));
+    let sensorFetchWarning = "";
     let failedEventDevices = [];
     const readings = await fetchReportRows(state.projectName, selectedDeviceIds, {
       ...filters,
@@ -5900,12 +6188,25 @@ async function onGenerateReport() {
       onEventFailures: (failures) => { failedEventDevices = failures; },
       onProgress: createReportFetchProgressHandler({
         start: 3,
-        end: includesPowerQualityStage ? 60 : 94,
+        end: includesPowerQualityStage ? 70 : 94,
         label: filters.type === "hist-events" ? "Loading event history" : "Loading meter readings",
         discoveryExpected: filters.type !== "hist-events",
       }),
     });
-    const nominalApiUrls = [...state.latestApiUrls];
+    let nominalApiUrls = [...state.latestApiUrls];
+    if (supportingSensorIds.length) {
+      try {
+        const sensorReadings = await fetchReportRows(state.projectName, supportingSensorIds, {
+          ...filters, malaysiaDaily: true,
+        });
+        readings.push(...sensorReadings);
+      } catch (error) {
+        if (error?.name === "AbortError") throw error;
+        sensorFetchWarning = ` | Supporting device data unavailable: ${supportingSensorIds.map(getDeviceDisplayName).join(", ")}`;
+        console.warn("Transformer sensor fetch failed:", error);
+      }
+      nominalApiUrls = [...nominalApiUrls, ...state.latestApiUrls];
+    }
     let powerQualityRows = [];
     let powerQualityFetchError = null;
 
@@ -5920,8 +6221,8 @@ async function onGenerateReport() {
             malaysiaDaily: true,
             onEventFailures: (failures) => { failedEventDevices = failures; },
             onProgress: createReportFetchProgressHandler({
-              start: 60,
-              end: 76,
+              start: 70,
+              end: 94,
               label: "Loading power-quality events",
               discoveryExpected: false,
             }),
@@ -5941,34 +6242,14 @@ async function onGenerateReport() {
       state.latestApiUrls = nominalApiUrls;
     }
 
-    if (filters.type !== "hist-events") {
-      try {
-        const billingResult = await fetchBillingIntervalReadings(
-          state.projectName,
-          selectedDeviceIds,
-          filters,
-          {
-            onProgress: createReportFetchProgressHandler({
-              start: 76,
-              end: 94,
-              label: "Loading billing intervals",
-              discoveryExpected: false,
-            }),
-          }
-        );
-        state.latestBillingReadings = billingResult.readings;
-        state.billingDataTimebase = billingResult.timebase;
-        state.billingDataError = billingResult.warning;
-        state.latestApiUrls.push(...billingResult.urls);
-      } catch (error) {
-        if (error?.name === "AbortError") throw error;
-        state.billingDataError = error.message;
-        console.warn("Billing interval fetch failed; using report aggregates:", error);
-      }
-    }
-
     updateReportProgress(96, "Building report", "Calculating compliance and formatting tables");
+    if (filters.type !== "hist-events") readings.push(...buildTransformerLoadReadings(readings, selectedDeviceIds, mappings));
     const table = buildDeviceMetricsTable(readings, selectedDeviceIds);
+    state.latestSupportingDeviceTables = filters.type === "hist-events" ? [] : buildDeviceMetricsTable(readings, supportingTransformerIds).deviceTables;
+    if (sensorIds.length) {
+      const sensorTables = buildDeviceMetricsTable(readings, sensorIds);
+      mergeTransformerSensorRows(table.deviceTables, sensorTables.deviceTables, sensorPlan.mappings);
+    }
     renderDeviceTables(table.deviceTables, table.columns, table.columnGroups);
     renderMainIntakeReportTable(filters.type === "hist-events" ? [] : null);
     renderPowerQualityReportTable(filters.type === "hist-events" ? [] : powerQualityRows);
@@ -5982,16 +6263,18 @@ async function onGenerateReport() {
       endDate: filters.endDate || "",
       deviceIds: selectedDeviceIds,
       generatedAt: new Date().toISOString(),
-      billingTimebase: state.billingDataTimebase,
+      billingTimebase,
+      billingWindow,
     };
     state.activeResultTab = "data";
     if (filters.type !== "hist-events") {
       applyEffectiveBillingTariffToInputs(state.projectName);
-      renderBillingAnalytics();
     }
     renderResultWorkspace();
 
-    const urlHint = state.latestApiUrls[0] ? ` | URL: ${state.latestApiUrls[0]}` : "";
+    const sensorHint = sensorPlan.ambiguous.length
+      ? ` | ${sensorPlan.ambiguous.length} ambiguous sensor mapping(s) skipped: ${sensorPlan.ambiguous.map((item) => `${getDeviceDisplayName(item.deviceId)} ${item.metric}`).join("; ")}`
+      : "";
     const powerQualityHint =
       filters.type === "hist-events"
         ? failedEventDevices.length ? ` | Event requests failed: ${failedEventDevices.map(formatPqFailedDevice).join("; ")}` : ""
@@ -6000,14 +6283,8 @@ async function onGenerateReport() {
           : state.latestPowerQualityRows.length
             ? ` | PQ Events: ${state.latestPowerQualityRows.length}${failedEventDevices.length ? ` | Incomplete; failed: ${failedEventDevices.map(formatPqFailedDevice).join("; ")}` : ""}`
             : failedEventDevices.length ? ` | PQ results incomplete; failed: ${failedEventDevices.map(formatPqFailedDevice).join("; ")}` : " | PQ Events: 0";
-    const billingHint =
-      filters.type === "hist-events"
-        ? ""
-        : state.latestBillingReadings.length
-          ? ` | Billing: ${formatTimebaseLabel(state.billingDataTimebase)}`
-          : " | Billing: report aggregates";
     setStatus(
-      `Report generated. Devices: ${table.deviceCount} | Readings: ${table.readingCount}${powerQualityHint}${billingHint}${urlHint}`
+      `Report generated. Devices: ${table.deviceCount} | Readings: ${table.readingCount}${powerQualityHint}${sensorHint}${sensorFetchWarning}`
     );
     completeReportProgress(
       `${table.deviceCount} device(s), ${table.readingCount} reading(s) processed`
@@ -6028,8 +6305,7 @@ async function onGenerateReport() {
     state.billingDataTimebase = null;
     state.billingDataError = "";
     renderResultWorkspace();
-    const urlHint = state.latestApiUrls[0] ? ` | URL: ${state.latestApiUrls[0]}` : "";
-    setStatus(`Report request failed. ${error.message}${urlHint}`, true);
+    setStatus(`Report request failed. ${error.message}`, true);
     failReportProgress("Report generation failed");
   } finally {
     setReportLoadingState(false);
@@ -6151,10 +6427,10 @@ function resolveDataExportTimebase() {
   return 86400;
 }
 
-function estimateSelectedRangeDays() {
-  if (state.selectedTimeRange === "custom" && customStartDate.value && customEndDate.value) {
-    const start = new Date(`${customStartDate.value}T00:00:00Z`).getTime();
-    const end = new Date(`${customEndDate.value}T00:00:00Z`).getTime();
+function estimateSelectedRangeDays(range = state.selectedTimeRange, startDate = customStartDate.value, endDate = customEndDate.value) {
+  if (range === "custom" && startDate && endDate) {
+    const start = new Date(`${startDate}T00:00:00Z`).getTime();
+    const end = new Date(`${endDate}T00:00:00Z`).getTime();
     return Math.max(1, Math.round((end - start) / (24 * 60 * 60 * 1000)) + 1);
   }
   const knownDays = {
@@ -6168,7 +6444,7 @@ function estimateSelectedRangeDays() {
     last365: 365,
     lastyear: 365,
   };
-  return knownDays[state.selectedTimeRange] || 1;
+  return knownDays[range] || 1;
 }
 
 function formatTimebaseLabel(timebase) {
@@ -6195,7 +6471,6 @@ async function fetchHistoricalDataExportRows(projectName, deviceIds, filters, op
       phase: requestSpec.phase,
     });
     state.latestApiUrls.push(requestUrl);
-    if (state.latestApiUrls.length === 1) setStatus(`Calling API: ${requestUrl}`);
     const xmlText = await getText(requestUrl, "application/xml", { signal: filters.signal });
     return normalizeHistoricalDataExportXml(xmlText, deviceId, requestSpec);
   });
@@ -6264,7 +6539,7 @@ function normalizeHistoricalDataExportXml(xmlText, deviceId, requestSpec) {
 }
 
 async function fetchBillingIntervalReadings(projectName, deviceIds, filters, options = {}) {
-  const timebase = resolveBillingTimebase();
+  const timebase = options.timebase || resolveBillingTimebase();
   const descriptionsByDevice = await fetchDeviceValueDescriptionsForDevices(
     projectName,
     deviceIds,
@@ -6310,9 +6585,9 @@ async function fetchBillingIntervalReadings(projectName, deviceIds, filters, opt
     onProgress: ({ completed, total }) =>
       options.onProgress?.({ phase: "data", completed, total }),
   });
-  const readings = settled
+  const readings = choosePowerFactorReadings(settled
     .filter((item) => item.status === "fulfilled")
-    .flatMap((item) => item.value);
+    .flatMap((item) => item.value));
   if (!readings.length) {
     throw new Error("GridVis returned no interval billing data.");
   }
@@ -6359,14 +6634,11 @@ async function fetchReportRows(projectName, deviceIds, filters) {
 
   const requests = [];
   if (filters.type === "hist-events") {
-    deviceIds.forEach((deviceId, index) => {
+    deviceIds.forEach((deviceId) => {
       requests.push(
         async () => {
           const requestUrl = buildHistoryUrl(projectName, deviceId, filters);
           state.latestApiUrls.push(requestUrl);
-          if (index === 0) {
-            setStatus(`Calling API: ${requestUrl}`);
-          }
           const payload = await getHistoricalEventsJson(requestUrl, filters.signal);
           return normalizeHistoricalEvents(payload, deviceId);
         }
@@ -6382,18 +6654,32 @@ async function fetchReportRows(projectName, deviceIds, filters) {
           filters.onProgress?.({ phase: "descriptions", completed, total }),
       }
     );
-    deviceIds.forEach((deviceId, deviceIndex) => {
+    deviceIds.forEach((deviceId) => {
       const requestSpecs = buildNominalRequestSpecsForDevice(
         valueDescriptionsByDevice.get(String(deviceId)) || [],
         {
           fallbackToLegacyExtraMetrics: true,
         }
       );
-      requestSpecs.forEach((requestSpec) => {
+      const pfSpecs = requestSpecs.filter((spec) => spec.metricName === "POWER_FACTOR");
+      const rangeWindow = filters.malaysiaDaily ? malaysiaDailyWindow(filters.range, filters.startDate, filters.endDate) : null;
+      const rangeStart = Number(rangeWindow?.start?.slice(7)) * 1000;
+      const rangeEnd = Number(rangeWindow?.end?.slice(7)) * 1000;
+      const pfDays = [];
+      if (Number.isFinite(rangeStart) && Number.isFinite(rangeEnd)) {
+        for (let day = rangeStart; day <= rangeEnd; day += 86400000) pfDays.push(day);
+      }
+      if (pfSpecs.length && pfDays.length) {
+        requests.push(() => fetchPowerFactorByPriority(pfSpecs, pfDays, (spec, missingDays) => {
+          const requestUrl = buildHistoryUrl(projectName, deviceId, filters, { metric: spec.queryValue, phase: spec.phase });
+          state.latestApiUrls.push(requestUrl);
+          return fetchNominalReportReadings(requestUrl, projectName, deviceId, filters, spec.queryValue, spec.metricName, spec.phase, spec.nativeTimebases, missingDays);
+        }));
+      }
+      requestSpecs.filter((spec) => !pfDays.length || spec.metricName !== "POWER_FACTOR").forEach((requestSpec) => {
         const metric = requestSpec.metricName;
         const phase = requestSpec.phase;
         const queryValue = requestSpec.queryValue;
-        const isFirstRequest = deviceIndex === 0 && requests.length === 0;
         requests.push(
           async () => {
             const requestUrl = buildHistoryUrl(projectName, deviceId, filters, {
@@ -6401,11 +6687,8 @@ async function fetchReportRows(projectName, deviceIds, filters) {
               phase,
             });
             state.latestApiUrls.push(requestUrl);
-            if (isFirstRequest) {
-              setStatus(`Calling API: ${requestUrl}`);
-            }
             return fetchNominalReportReadings(requestUrl, projectName, deviceId,
-              filters, queryValue, metric, phase);
+              filters, queryValue, metric, phase, requestSpec.nativeTimebases);
           }
         );
       });
@@ -6416,13 +6699,6 @@ async function fetchReportRows(projectName, deviceIds, filters) {
               async () => {
                 const requestUrl = buildHistoryUrl(projectName, deviceId, filters, { metric, phase });
                 state.latestApiUrls.push(requestUrl);
-                if (
-                  deviceIndex === 0 &&
-                  metric === API_CONFIG.nominalValueMetrics[0] &&
-                  phase === API_CONFIG.nominalValuePhases[0]
-                ) {
-                  setStatus(`Calling API: ${requestUrl}`);
-                }
                 return fetchNominalReportReadings(requestUrl, projectName, deviceId,
                   filters, metric, metric, phase);
               }
@@ -6450,12 +6726,11 @@ async function fetchReportRows(projectName, deviceIds, filters) {
     const builtUrls = state.latestApiUrls.filter(Boolean);
     if (builtUrls.length) {
       console.error("All device history requests failed. Built URL(s):\n" + builtUrls.join("\n"));
-      throw new Error(`All device history requests failed. Built URL(s): ${builtUrls.join(" | ")}`);
     }
     throw new Error("All device history requests failed.");
   }
 
-  return fulfilled.flatMap((item) => item.value);
+  return choosePowerFactorReadings(fulfilled.flatMap((item) => item.value));
 }
 
 function formatPqFailedDevice(failure) {
@@ -6486,6 +6761,50 @@ async function getHistoricalEventsJson(url, parentSignal) {
 }
 
 async function fetchNominalReportReadings(requestUrl, projectName, deviceId,
+  filters, queryValue, metric, phase, nativeTimebases, requestedTimes = null) {
+  const fetchPrimary = () => fetchNominalDailyReadings(requestUrl, projectName, deviceId, filters, queryValue, metric, phase);
+  const timebases = (Array.isArray(nativeTimebases) ? nativeTimebases : [nativeTimebases]).map(Number).filter((seconds) => Number.isInteger(seconds) && seconds > 0 && seconds < 86400 && 86400 % seconds === 0);
+  if (metric !== "POWER_FACTOR" || !filters.malaysiaDaily || !timebases.length) return fetchPrimary();
+  const rangeWindow = malaysiaDailyWindow(filters.range, filters.startDate, filters.endDate);
+  const start = Number(rangeWindow?.start?.slice(7)) * 1000;
+  const end = Number(rangeWindow?.end?.slice(7)) * 1000;
+  const expectedTimes = [];
+  if (Number.isFinite(start) && Number.isFinite(end)) {
+    for (let time = start; time <= end; time += 86400000) expectedTimes.push(time);
+  }
+  if (Array.isArray(requestedTimes)) {
+    const requested = new Set(requestedTimes);
+    for (let index = expectedTimes.length - 1; index >= 0; index--) if (!requested.has(expectedTimes[index])) expectedTimes.splice(index, 1);
+  }
+  const fetchNative = async (seconds, missingTimes) => {
+    const requestBatch = async (days) => {
+      const firstDay = days[0];
+      const lastDay = days[days.length - 1];
+      const toDate = (time) => new Date(time + 8 * 3600000).toISOString().slice(0, 10);
+      const nativeUrl = buildHistoryUrl(projectName, deviceId, { ...filters, range: "custom", startDate: toDate(firstDay), endDate: toDate(lastDay), timebase: seconds }, { metric: queryValue, phase });
+      state.latestApiUrls.push(nativeUrl);
+      const xml = await getText(nativeUrl, "application/xml", { signal: filters.signal });
+      const readings = normalizeNominalValueXml(xml, deviceId, metric, phase).filter((reading) => {
+        const time = Date.parse(reading.capturedAt);
+        return Number.isFinite(time) && time >= firstDay && time < lastDay + 86400000 && (time + 8 * 3600000) % (seconds * 1000) === 0;
+      });
+      return aggregateMalaysiaHourlyReadings(readings);
+    };
+    const tasks = batchPowerFactorDays(missingTimes).map((days) => () => fetchPowerFactorBatch(days, requestBatch));
+    const settled = await runTaskPool(tasks, { concurrency: 2, signal: filters.signal });
+    const errors = settled.flatMap((item) => item.status === "rejected" ? [item.reason] : item.value.errors);
+    const readings = settled.filter((item) => item.status === "fulfilled").flatMap((item) => item.value.readings);
+    if (errors.length && !readings.length) throw errors[0];
+    if (errors.length) console.warn(`Some power factor native-interval requests failed on device ${deviceId}.`, errors);
+    return readings;
+  };
+  const tryTimebase = (index, missingTimes) => index >= timebases.length
+    ? fetchPrimary()
+    : withPowerFactorNativeFallback(() => fetchNative(timebases[index], missingTimes), (remaining) => tryTimebase(index + 1, remaining), missingTimes);
+  return tryTimebase(0, expectedTimes);
+}
+
+async function fetchNominalDailyReadings(requestUrl, projectName, deviceId,
   filters, queryValue, metric, phase) {
   const xmlText = await getText(requestUrl, "application/xml", { signal: filters.signal });
   const readings = normalizeNominalValueXml(xmlText, deviceId, metric, phase);
@@ -6616,16 +6935,13 @@ function buildNominalRequestSpecsForDevice(valueDescriptions, options = {}) {
     });
   });
 
-  const powerFactorSource = resolveValueTypeCandidate(
-    safeDescriptions,
-    "CosPhi",
-    CAPABILITY_TYPE_PREFERENCES.POWER_FACTOR
-  );
-  if (powerFactorSource) {
+  const powerFactorSources = planPowerFactorSources(safeDescriptions);
+  for (const powerFactorSource of powerFactorSources) {
     requestSpecs.push({
       metricName: "POWER_FACTOR",
       queryValue: powerFactorSource.value,
       phase: powerFactorSource.type || null,
+      nativeTimebases: powerFactorSource.nativeTimebases,
     });
   }
 
@@ -6642,20 +6958,8 @@ function buildNominalRequestSpecsForDevice(valueDescriptions, options = {}) {
     });
   }
 
-  if (!powerFactorSource) {
-    const apparentPowerSource = resolveValueTypeCandidate(
-      safeDescriptions,
-      "PowerApparent",
-      CAPABILITY_TYPE_PREFERENCES.POWER_APPARENT_SUM
-    );
-    if (activePowerSource && apparentPowerSource) {
-      requestSpecs.push({
-        metricName: "POWER_APPARENT_SUM",
-        queryValue: apparentPowerSource.value,
-        phase: apparentPowerSource.type || null,
-      });
-    }
-  }
+  const apparentPowerSource = resolveValueTypeCandidate(safeDescriptions, "PowerApparent", CAPABILITY_TYPE_PREFERENCES.POWER_APPARENT_SUM);
+  if (apparentPowerSource) requestSpecs.push({ metricName: "POWER_APPARENT_SUM", queryValue: apparentPowerSource.value, phase: apparentPowerSource.type || null });
 
   const consumedEnergySource = resolveValueTypeCandidate(
     safeDescriptions,
@@ -6683,7 +6987,7 @@ function buildNominalRequestSpecsForDevice(valueDescriptions, options = {}) {
     });
   }
 
-  ["TOP_OIL_TEMPERATURE", "WINDING_TEMPERATURE", "LOAD_PERCENT"].forEach((metricKey) => {
+  ["TOP_OIL_TEMPERATURE", "WINDING_TEMPERATURE"].forEach((metricKey) => {
     const definition = getExtraNominalMetricDefinition(metricKey);
     const source = resolveValueTypeCandidate(
       safeDescriptions,
@@ -6717,7 +7021,7 @@ function buildNominalRequestSpecsForDevice(valueDescriptions, options = {}) {
     EXTRA_NOMINAL_METRIC_DEFINITIONS
       .filter((definition) =>
         String(definition?.queryValue || "").trim() &&
-        !["V_UNBALANCE", "A_UNBALANCE"].includes(String(definition?.key || "").trim())
+        !["V_UNBALANCE", "A_UNBALANCE", "LOAD_PERCENT"].includes(String(definition?.key || "").trim())
       )
       .forEach((definition) => {
         requestSpecs.push({
@@ -6821,6 +7125,7 @@ function buildHistoryUrl(projectName, deviceId, filters, nominalOptions = null) 
 }
 
 function buildTimeWindowQuery(filters) {
+  if (filters.windowOverride) return filters.windowOverride;
   if (filters.malaysiaDaily) {
     const malaysiaWindow = malaysiaDailyWindow(filters.range, filters.startDate, filters.endDate);
     if (malaysiaWindow) return malaysiaWindow;
@@ -6909,6 +7214,7 @@ function normalizeNominalValueXml(xmlText, defaultDeviceId, metricName, phaseTyp
     const capturedAt = nanoEpochToIso(startTimeNs) || startTimeNs;
     const isPressure = targetColumn === "TX_PRESSURE";
     const normalizeReading = (value) => {
+      if (targetColumn === "POWER_FACTOR" || targetColumn === "POWER_APPARENT_SUM") return String(value ?? "").trim();
       if (!isPressure) return roundTo2Decimals(value);
       const converted = pressureToMillibar(value, responseUnit);
       return converted === null ? String(value || "").trim() : String(converted);
@@ -6917,11 +7223,13 @@ function normalizeNominalValueXml(xmlText, defaultDeviceId, metricName, phaseTyp
     const minValue = normalizeReading(readXmlNodeText(node, ["min"]));
     const maxValue = normalizeReading(readXmlNodeText(node, ["max"]));
     const avgRaw = readXmlNodeText(node, ["avg", "average", "mean", "value"]);
-    const avgValue = normalizeReading(avgRaw) || deriveAverageFromBounds(minValue, maxValue);
+    const avgValue = normalizeReading(avgRaw) ||
+      (["POWER_FACTOR", "POWER_APPARENT_SUM"].includes(targetColumn) ? "" : deriveAverageFromBounds(minValue, maxValue));
 
     return {
       deviceId: String(defaultDeviceId),
       capturedAt,
+      ...(targetColumn === "POWER_FACTOR" ? { powerFactorPhase: String(phaseType || responsePhase || "") } : {}),
       metrics: {
         [targetColumn]: avgValue,
         [`${targetColumn}_Min`]: minValue,
@@ -7433,7 +7741,7 @@ function renderMainIntakeReportTable(rows = null) {
   const candidateColumns = shouldIncludeDateColumn()
     ? [...MAIN_INTAKE_REPORT_COLUMNS.slice(0, 2), "Date", ...MAIN_INTAKE_REPORT_COLUMNS.slice(2)]
     : MAIN_INTAKE_REPORT_COLUMNS;
-  const columns = getColumnsWithData(candidateColumns, safeRows);
+  const columns = safeRows.length ? candidateColumns : getColumnsWithData(candidateColumns, safeRows);
   state.latestMainIntakeRows = safeRows;
   state.latestMainIntakeColumns = columns;
   mainIntakeReportTableHead.innerHTML = "";
@@ -7487,6 +7795,8 @@ function renderMainIntakeReportTable(rows = null) {
 
   safeRows.forEach((row, rowIndex) => {
     const tr = document.createElement("tr");
+    const cellClasses = getMainIntakeCellClasses(row);
+    if (cellClasses._row) tr.classList.add(cellClasses._row);
     columns.forEach((column) => {
       const rowSpan = mergedCellSpanMap?.[column]?.[rowIndex];
       if (rowSpan === 0) {
@@ -7494,6 +7804,7 @@ function renderMainIntakeReportTable(rows = null) {
       }
       const td = document.createElement("td");
       td.textContent = row?.[column] ?? "";
+      if (cellClasses[column]) td.classList.add(cellClasses[column]);
       if (Number.isFinite(rowSpan) && rowSpan > 1) {
         td.rowSpan = rowSpan;
       }
@@ -7501,6 +7812,19 @@ function renderMainIntakeReportTable(rows = null) {
     });
     mainIntakeReportTableBody.appendChild(tr);
   });
+}
+
+function getMainIntakeCellClasses(row) {
+  const statuses = row?._analytics?.metricStatuses || {};
+  const classes = Object.fromEntries(Object.entries(statuses).map(([column, status]) => [
+    column, status === "fail" ? "value-fail" : status === "warning" ? "value-warn" : status === "pass" ? "value-pass" : "",
+  ]));
+  const evaluated = Object.values(statuses).filter((status) => status !== "unavailable");
+  if (evaluated.length && evaluated.every((status) => status === "pass" || status === "warning")) {
+    classes._row = "row-compliant";
+    classes.Device = "device-compliant";
+  }
+  return classes;
 }
 
 function renderPowerQualityReportTable(rows = null) {
@@ -7572,7 +7896,7 @@ function buildNominalRowsTable(deviceTables, metricColumns, includeDate = true) 
   const nominalColumns = getNominalReportColumns(includeDate);
   const byDate = new Map();
 
-  (Array.isArray(deviceTables) ? deviceTables : []).forEach((deviceTable) => {
+  [...(Array.isArray(deviceTables) ? deviceTables : []), ...state.latestSupportingDeviceTables].forEach((deviceTable) => {
     const rows = Array.isArray(deviceTable?.rows) ? deviceTable.rows : [];
     rows.forEach((row) => {
       const dateKey = getDateKey(row?._capturedAt || row?.Date);
@@ -7843,12 +8167,6 @@ function buildNominalDeviceComplianceRow(
     "Load",
     { deviceId }
   );
-  const transformationRatioCompliance = evaluateSingleMetricCompliance(
-    ratioRow,
-    "TRANSFORMATION_RATIO",
-    "TX Voltage Ratio",
-    { deviceId }
-  );
   const vUnbalanceCompliance = evaluateSingleMetricCompliance(
     ratioRow,
     "V_UNBALANCE",
@@ -7867,14 +8185,17 @@ function buildNominalDeviceComplianceRow(
     "LV Power Factor",
     { deviceId }
   );
+  const temperatureCompliance = evaluateTransformerSensor(ratioRow, "TX_TEMPERATURE");
+  const pressureCompliance = evaluateTransformerSensor(ratioRow, "TX_PRESSURE");
   const deviceHighlightComplianceResults = [
     lvVoltageCompliance,
     hvVoltageCompliance,
     loadPercentCompliance,
-    transformationRatioCompliance,
     vUnbalanceCompliance,
     aUnbalanceCompliance,
     powerFactorCompliance,
+    temperatureCompliance,
+    pressureCompliance,
   ].filter((result) => result?.available);
   const isFullyCompliant =
     deviceHighlightComplianceResults.length > 0 &&
@@ -7898,7 +8219,6 @@ function buildNominalDeviceComplianceRow(
         loadPercentCompliance,
         formatMeasuredValue(ratioRow?.LOAD_PERCENT, parseNumericValue(ratioRow?.LOAD_PERCENT), "%", 5)
       ),
-      "LV MSB Temp (from PLC)": NON_POWER_DATA_PLACEHOLDER,
       "LV Power Factor": getMetricCellDisplayValue(
         powerFactorCompliance,
         formatMeasuredValue(ratioRow?.POWER_FACTOR, parseNumericValue(ratioRow?.POWER_FACTOR), "", 5)
@@ -7911,17 +8231,6 @@ function buildNominalDeviceComplianceRow(
         aUnbalanceCompliance,
         formatMeasuredValue(ratioRow?.A_UNBALANCE, parseNumericValue(ratioRow?.A_UNBALANCE), "%", 5)
       ),
-      "TX Voltage Ratio": getMetricCellDisplayValue(
-        transformationRatioCompliance,
-        formatMeasuredValue(
-          ratioRow?.TRANSFORMATION_RATIO,
-          parseNumericValue(ratioRow?.TRANSFORMATION_RATIO),
-          "",
-          5
-        ),
-        { showValueWhenCompliant: true }
-      ),
-      "TX Oil Pressure": NON_POWER_DATA_PLACEHOLDER,
       "TX Temperature": formatMappedReportMetric(
         ratioRow,
         "TX_TEMPERATURE",
@@ -7942,7 +8251,8 @@ function buildNominalDeviceComplianceRow(
       "LV Power Factor": getComplianceStatusClass(powerFactorCompliance),
       "LV Voltage Unbalance": getComplianceStatusClass(vUnbalanceCompliance),
       "LV Current Unbalance": getComplianceStatusClass(aUnbalanceCompliance),
-      "TX Voltage Ratio": getComplianceStatusClass(transformationRatioCompliance),
+      "TX Temperature": getComplianceStatusClass(temperatureCompliance),
+      "TX Pressure": getComplianceStatusClass(pressureCompliance),
       _row: isFullyCompliant ? "row-compliant" : "",
     },
   };
@@ -8256,7 +8566,7 @@ function formatMainIntakeMetricTemperature(value) {
 }
 
 function formatMappedReportMetric(row, metricKey, unitColumn, fallbackUnit = "") {
-  const value = row?.[metricKey];
+  const value = ["TX_PRESSURE", "TX_TEMPERATURE"].includes(metricKey) ? getTransformerSensorDisplayValue(row, metricKey) : row?.[metricKey];
   if (value === null || value === undefined || String(value).trim() === "") {
     return NON_POWER_DATA_PLACEHOLDER;
   }
@@ -8443,6 +8753,8 @@ function getNominalHeaderUnitLabel(columnName) {
 
 function getNominalHeaderToleranceLabel(columnName) {
   const column = String(columnName || "");
+  if (column === "TX Temperature") return "Alert >=70degC; Critical >=90degC";
+  if (column === "TX Pressure") return "Alert >=200mbar; Critical >=250mbar";
   const extraMetricDefinition = getExtraNominalMetricDefinitionByColumn(column);
   if (extraMetricDefinition?.key) {
     return getToleranceRangeByMetricKey(extraMetricDefinition.key);
@@ -8537,14 +8849,11 @@ function buildMainIntakeStandardRow(columns) {
     "LV Voltage": getToleranceRangeForVoltageClass(MAIN_INTAKE_VOLTAGE_CONTEXT.lvClass, { includeUnits: true }),
     "HV Voltage": getToleranceRangeForVoltageClass(MAIN_INTAKE_VOLTAGE_CONTEXT.hvClass, { includeUnits: true }),
     Load: getToleranceRangeByMetricKey("LOAD_PERCENT", { includeUnits: true }),
-    "LV MSB Temp (from PLC)": "-",
     "LV Power Factor": getToleranceRangeByMetricKey("POWER_FACTOR", { includeUnits: true }),
     "LV Voltage Unbalance": getToleranceRangeByMetricKey("V_UNBALANCE", { includeUnits: true }),
     "LV Current Unbalance": getToleranceRangeByMetricKey("A_UNBALANCE", { includeUnits: true }),
-    "TX Voltage Ratio": getToleranceRangeByMetricKey("TRANSFORMATION_RATIO", { includeUnits: true }),
-    "TX Oil Pressure": "-",
-    "TX Temperature": "-",
-    "TX Pressure": "-",
+    "TX Temperature": "Alert >=70degC; Critical >=90degC",
+    "TX Pressure": "Alert >=200mbar; Critical >=250mbar",
   };
 
   const row = {};
@@ -8564,6 +8873,7 @@ function getToleranceRangeByMetricKey(metricKey, options = {}) {
   const includeUnits = Boolean(options?.includeUnits);
   const unit = includeUnits ? getToleranceUnitByMetricKey(metricKey) : "";
   const tolerance = getMetricTolerance(metricKey);
+  if (normalizeMetricKey(metricKey) === "POWER_FACTOR") return `>=${formatToleranceValue(tolerance.min, unit)}`;
   if (!Number.isFinite(tolerance?.min) || !Number.isFinite(tolerance?.max)) {
     return "-";
   }
@@ -8602,7 +8912,7 @@ function getActiveDeviceToleranceRange(metricKey, options = {}) {
     if (!Number.isFinite(tolerance?.min) || !Number.isFinite(tolerance?.max)) {
       return;
     }
-    ranges.push(["V_UNBALANCE", "A_UNBALANCE"].includes(safeMetricKey)
+    ranges.push(safeMetricKey === "POWER_FACTOR" ? `>=${formatToleranceValue(tolerance.min, unit)}` : ["V_UNBALANCE", "A_UNBALANCE"].includes(safeMetricKey)
       ? `<=${formatToleranceValue(tolerance.max, unit)}`
       : `${formatToleranceValue(tolerance.min, unit)}-${formatToleranceValue(tolerance.max, unit)}`);
   });
@@ -8673,11 +8983,6 @@ function getRequirementToleranceLegendRows() {
       metric: "LV Current Unbalance",
       requirement: "Measured value must stay within tolerance range.",
       tolerance: getToleranceRangeByMetricKey("A_UNBALANCE", { includeUnits: true }),
-    },
-    {
-      metric: "TX Voltage Ratio",
-      requirement: "Calculated from mapped HT/LV devices using average phase voltage for each side.",
-      tolerance: getToleranceRangeByMetricKey("TRANSFORMATION_RATIO", { includeUnits: true }),
     },
   ];
 }
@@ -8755,7 +9060,8 @@ function renderTable(
   reportTableHead.innerHTML = "";
   reportTableBody.innerHTML = "";
   const candidateColumns = columnsOverride || (rows.length ? Object.keys(rows[0]) : []);
-  const visibleColumns = getColumnsWithData(candidateColumns, rows);
+  const visibleColumns = state.selectedType === "histvalues" && candidateColumns.includes("Substation") && rows.length
+    ? candidateColumns : getColumnsWithData(candidateColumns, rows);
   state.latestReportRows = rows;
   state.latestReportColumns = visibleColumns;
   state.latestColumnGroups = filterColumnGroups(
@@ -8904,9 +9210,9 @@ async function onExportReport() {
     if (format === "csv") {
       exportCsv();
     } else if (format === "xlsx") {
-      if (state.selectedType === "histvalues") await exportServerReport("xlsx"); else await exportExcel();
+      await exportExcel();
     } else if (format === "pdf") {
-      if (state.selectedType === "histvalues") await exportServerReport("pdf"); else exportPdf();
+      exportPdf();
     } else {
       throw new Error(`Unsupported export format: ${format}`);
     }
@@ -9054,7 +9360,13 @@ function buildAllExportDatasets() {
     datasets.push(...buildDatasetsWithNonCompliantAppendix(primaryDatasets[0]));
   }
 
-  datasets.push(...supplementalDatasets);
+  supplementalDatasets.forEach((dataset) => {
+    datasets.push(dataset);
+    if (dataset.deviceId === "main-intake-report") {
+      const appendix = buildNonCompliantOnlyDataset(dataset);
+      if (appendix) datasets.push(appendix);
+    }
+  });
   return datasets;
 }
 
@@ -9074,7 +9386,7 @@ function buildSupplementalExportDatasets() {
       columns: Array.isArray(state.latestMainIntakeColumns) && state.latestMainIntakeColumns.length
         ? [...state.latestMainIntakeColumns]
         : [...MAIN_INTAKE_REPORT_COLUMNS],
-      rows: state.latestMainIntakeRows.map((row) => ({ ...row })),
+      rows: state.latestMainIntakeRows.map((row) => ({ ...row, _cellClasses: getMainIntakeCellClasses(row) })),
     });
   }
 
@@ -9682,12 +9994,9 @@ function buildNominalExportRows(rows, deviceTable = null, includeDate = true) {
       "LV Voltage": complianceRow.row?.["LV Voltage"] ?? "",
       "HV Voltage": complianceRow.row?.["HV Voltage"] ?? "",
       Load: complianceRow.row?.Load ?? "",
-      "LV MSB Temp (from PLC)": complianceRow.row?.["LV MSB Temp (from PLC)"] ?? "",
       "LV Power Factor": complianceRow.row?.["LV Power Factor"] ?? "",
       "LV Voltage Unbalance": complianceRow.row?.["LV Voltage Unbalance"] ?? "",
       "LV Current Unbalance": complianceRow.row?.["LV Current Unbalance"] ?? "",
-      "TX Voltage Ratio": complianceRow.row?.["TX Voltage Ratio"] ?? "",
-      "TX Oil Pressure": complianceRow.row?.["TX Oil Pressure"] ?? "",
       "TX Temperature": complianceRow.row?.["TX Temperature"] ?? "",
       "TX Pressure": complianceRow.row?.["TX Pressure"] ?? "",
       _cellClasses: complianceRow.cellClasses || {},

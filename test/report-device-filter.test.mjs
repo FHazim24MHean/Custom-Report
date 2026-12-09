@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 
 import {
   groupDeviceTablesByDate,
+  getReportDeviceNameType,
   filterReportDevicesByGroupType,
+  filterReportDevicesBySide,
   getReportDeviceGroupType,
   normalizeReportDeviceGroupFilter,
 } from "../js/domain/report-device-filter.mjs";
@@ -33,6 +35,30 @@ const mainIntakes = {
   3: { mainIntakeId: "mi1" },
   4: { mainIntakeId: "mi2" },
 };
+
+test("filters explicitly assigned sides with main-intake precedence", () => {
+  const sub = { 2: { substationId: "ss1", side: "HT" }, 4: { substationId: "ss2", side: "HT" } };
+  const intake = { 3: { mainIntakeId: "mi1", side: "LV" }, 4: { mainIntakeId: "mi2", side: "LV" } };
+  assert.deepEqual(filterReportDevicesBySide(devices, "HT", sub, intake).map((device) => device.devid), ["2"]);
+  assert.deepEqual(filterReportDevicesBySide(devices, "LV", sub, intake).map((device) => device.devid), ["3", "4"]);
+  assert.deepEqual(filterReportDevicesBySide(devices, "unassigned", sub, intake).map((device) => device.devid), ["1"]);
+});
+
+test("discovers name categories and infers sides only when not assigned", () => {
+  const named = [
+    { devid: "1", name: "SS15-HVT-0001" },
+    { devid: "2", name: "SS15-HVF-0003" },
+    { devid: "3", name: "SS15-LVF-0001" },
+    { devid: "4", name: "Unknown device" },
+    { devid: "5", name: "SS15-TX1-0001" },
+  ];
+  assert.equal(getReportDeviceNameType(named[0]), "HVT");
+  assert.equal(getReportDeviceNameType(named[4]), "TX");
+  assert.deepEqual(filterReportDevicesBySide(named, "HT").map((d) => d.devid), ["1", "2"]);
+  assert.deepEqual(filterReportDevicesBySide(named, "LV").map((d) => d.devid), ["3", "5"]);
+  assert.deepEqual(filterReportDevicesBySide(named, "unassigned").map((d) => d.devid), ["4"]);
+  assert.deepEqual(filterReportDevicesBySide(named, "LV", { 1: { substationId: "ss", side: "LV" } }).map((d) => d.devid), ["1", "3", "5"]);
+});
 
 test("classifies report devices with Main Intake taking precedence", () => {
   assert.equal(getReportDeviceGroupType("1", substations, mainIntakes), "unassigned");

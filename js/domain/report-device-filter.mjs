@@ -25,6 +25,27 @@ export function getReportDeviceGroupType(
   return "unassigned";
 }
 
+export function getReportDeviceNameType(device) {
+  const name = String(device?.name || "").trim().toUpperCase();
+  const match = name.match(/^[^-_]+[-_]([A-Z]{2,})\d*(?:[-_]|$)/);
+  return match ? match[1] : "";
+}
+
+export function filterReportDevicesBySide(devices, filterValue, substationAssignments = {}, mainIntakeAssignments = {}) {
+  const filter = String(filterValue || "all").trim().toUpperCase();
+  if (!["HT", "LV", "UNASSIGNED"].includes(filter)) return [...(Array.isArray(devices) ? devices : [])];
+  return (Array.isArray(devices) ? devices : []).filter((device) => {
+    const id = String(device?.devid || "").trim();
+    const group = getReportDeviceGroupType(id, substationAssignments, mainIntakeAssignments);
+    const assignment = group === "main-intake" ? mainIntakeAssignments[id] : group === "substation" ? substationAssignments[id] : null;
+    const rawSide = String(assignment?.side || "").trim().toUpperCase();
+    const type = getReportDeviceNameType(device);
+    const side = ["HT", "LV"].includes(rawSide) ? rawSide
+      : type ? (["HVT", "HVF"].includes(type) ? "HT" : "LV") : "UNASSIGNED";
+    return side === filter;
+  });
+}
+
 export function filterReportDevicesByGroupType(
   devices,
   filterValue,

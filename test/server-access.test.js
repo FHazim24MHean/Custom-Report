@@ -68,6 +68,11 @@ test("keeps reports public while protecting configuration changes", async (t) =>
   });
   assert.equal(blockedMutation.status, 401);
   assert.deepEqual(await blockedMutation.json(), { error: "Configuration login required." });
+  const blockedSensorMapping = await fetch(`${origin}/app-api/projects/Project%20A/transformer-sensors`, {
+    method: "PUT", headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ mappings: [{ deviceId: "101", temperatureDeviceId: "201" }] }),
+  });
+  assert.equal(blockedSensorMapping.status, 401);
   const blockedPreview = await fetch(`${origin}/app-api/projects/Project%20A/scheduled-report-preview`, {
     method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ scopeType: "devices", scopeIds: ["101"] }),
   });
@@ -110,6 +115,12 @@ test("keeps reports public while protecting configuration changes", async (t) =>
     body: JSON.stringify({ name: "SS13" }),
   });
   assert.equal(allowedMutation.status, 201);
+  const savedSensors = await fetch(`${origin}/app-api/projects/Project%20A/transformer-sensors`, {
+    method: "PUT", headers: { Origin: origin, Cookie: sessionCookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ mappings: [{ deviceId: "101", temperatureDeviceId: "201", pressureDeviceId: "202" }] }),
+  });
+  assert.equal(savedSensors.status, 200);
+  assert.equal((await savedSensors.json()).transformerSensorMappings[0].pressureDeviceId, "202");
   const preview = await fetch(`${origin}/app-api/projects/Project%20A/scheduled-report-preview`, {
     method: "POST", headers: { Origin: origin, Cookie: sessionCookie, "Content-Type": "application/json" }, body: JSON.stringify({ scopeType: "devices", scopeIds: ["101"] }),
   });

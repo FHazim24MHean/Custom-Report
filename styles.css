@@ -814,6 +814,10 @@ h1 {
   background: transparent;
 }
 
+.analytics-line-key.threshold-warning {
+  border-top-color: #b76a00;
+}
+
 .analytics-line-key.latest {
   background: #1d4ed8;
 }
@@ -1762,6 +1766,14 @@ h1 {
   overflow: auto;
   flex: 1 1 auto;
   min-height: 0;
+}
+
+.config-device-item {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border, #dce3e6);
 }
 
 .config-device-row {

@@ -4,6 +4,15 @@ import { collectGridVisReport, planGridVisReportRequests } from "../lib/gridvis-
 
 const description = (value, type, unit = "V") => ({ valueType: { value, type, unit } });
 const catalogue = [description("U_Effective", "L1"), description("U_Effective", "L2"), description("U_Effective", "L3"), description("U_Effective", "L2L1"), description("U_Effective", "L3L2"), description("U_Effective", "L1L3"), description("I_Effective", "L1", "A")];
+test("requests available CosPhi channels rather than calculating power factor", () => {
+  const power = [description("PowerActive", "SUM13"), description("PowerApparent", "SUM13")];
+  const specs = planGridVisReportRequests([...power, description("CosPhi", "L1"), description("CosPhi", "SUM13")]);
+  const pf = specs.filter((item) => item.key === "POWER_FACTOR");
+  assert.deepEqual(pf.map((item) => item.phase), ["L1", "SUM13"]);
+  assert.equal(pf[0].queryValue, "CosPhi");
+  assert.equal(planGridVisReportRequests(power).some((item) => item.key === "POWER_FACTOR"), false);
+  assert.equal(planGridVisReportRequests(power).some((item) => item.key === "POWER_APPARENT_SUM"), true);
+});
 test("discovers line-to-line channels when all three are present", () => {
   const specs = planGridVisReportRequests(catalogue);
   assert.deepEqual(specs.filter((item) => item.basis).map((item) => item.phase), ["L2L1", "L3L2", "L1L3"]);

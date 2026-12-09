@@ -6,6 +6,23 @@ const path = require("path");
 
 const { MetadataStore } = require("../lib/metadata-store");
 
+test("custom groups overlap and can be shared by multiple links", async (t) => {
+  const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "report-groups-"));
+  t.after(() => fs.promises.rm(directory, { recursive: true, force: true }));
+  const store = new MetadataStore(path.join(directory, "metadata.json"));
+  let project = await store.saveCustomReportGroup("A", { name: "Production", deviceIds: ["1", "2", "2"] });
+  const id = project.customReportGroups[0].id;
+  project = await store.saveCustomReportGroup("A", { name: "Energy", deviceIds: ["2", "3"] });
+  assert.deepEqual(project.customReportGroups[0].deviceIds, ["1", "2"]);
+  assert.deepEqual(project.customReportGroups[1].deviceIds, ["2", "3"]);
+  for (const slug of ["daily", "weekly"]) await store.createReportLink({ slug, projectName: "A", groupType: "custom", groupId: id, range: "today" });
+  assert.equal((await store.getReportLink("daily")).side, "ALL");
+  await store.saveCustomReportGroup("A", { id, name: "Updated", deviceIds: ["3"] });
+  assert.equal((await store.getReportLink("weekly")).groupName, "Updated");
+  await assert.rejects(store.deleteCustomReportGroup("A", id), /referencing/);
+  assert.equal((await store.getProject("B")).customReportGroups.length, 0);
+});
+
 test("persists project groups, thresholds, transformer mappings, and billing configuration", async (t) => {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "custom-report-store-"));
   t.after(() => fs.promises.rm(directory, { recursive: true, force: true }));
@@ -18,7 +35,13 @@ test("persists project groups, thresholds, transformer mappings, and billing con
     101: { POWER_FACTOR: { min: 0.9, max: 1 } },
   });
   await store.replaceTransformerMappings("Project A", [
-    { htDeviceId: "101", lvDeviceId: "102", label: "TX1" },
+    { htDeviceId: "101", lvDeviceId: "102", label: "TX1", ratedKva: 1000 },
+  ]);
+  await store.replaceTransformerSensorMappings("Project A", [
+    { deviceId: "101", temperatureDeviceId: "201", pressureDeviceId: "202" },
+  ]);
+  await store.replaceTransformerSensorMappings("Project B", [
+    { deviceId: "101", temperatureDeviceId: "301" },
   ]);
   await store.replaceBillingConfiguration("Project A", {
     tariffName: "C1 ToU",
@@ -38,6 +61,14 @@ test("persists project groups, thresholds, transformer mappings, and billing con
   assert.equal(project.deviceAssignments[0].side, "HT");
   assert.deepEqual(project.thresholdOverridesByDevice[101].POWER_FACTOR, { min: 0.9, max: 1 });
   assert.equal(project.transformerMappings[0].label, "TX1");
+  assert.equal(project.transformerMappings[0].ratedKva, 1000);
+  const shared = await store.replaceTransformerMappings("Project A", [{ htDeviceId: "101", lvDeviceId: "102", ratedKva: 1000 }, { htDeviceId: "101", lvDeviceId: "103", ratedKva: 500 }]);
+  assert.equal(shared.transformerMappings.length, 2);
+  await assert.rejects(store.replaceTransformerMappings("Project A", [{ htDeviceId: "101", lvDeviceId: "102" }, { htDeviceId: "104", lvDeviceId: "102" }]), /LV device/);
+  await assert.rejects(store.replaceTransformerMappings("Project A", [{ htDeviceId: "101", lvDeviceId: "102", ratedKva: -1 }]), /positive/);
+  assert.deepEqual(project.transformerSensorMappings, [{ deviceId: "101", temperatureDeviceId: "201", pressureDeviceId: "202" }]);
+  assert.equal((await store.getProject("Project B")).transformerSensorMappings[0].temperatureDeviceId, "301");
+  await assert.rejects(store.replaceTransformerSensorMappings("Project A", [{ deviceId: "101" }]), /at least one sensor/);
   assert.deepEqual(project.billingConfiguration, {
     tariffName: "C1 ToU",
     currency: "MYR",

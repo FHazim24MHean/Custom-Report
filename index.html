@@ -44,6 +44,23 @@
       </div>
 
       <div class="field-group">
+        <label class="field-label" for="reportSideFilterSelect">Electrical Side</label>
+        <select id="reportSideFilterSelect" class="input-control">
+          <option value="all">All Sides</option>
+          <option value="HT">HT</option>
+          <option value="LV">LV</option>
+          <option value="unassigned">Side Unassigned</option>
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="reportDeviceTypeFilterSelect">Device Category</label>
+        <select id="reportDeviceTypeFilterSelect" class="input-control">
+          <option value="all">All Categories</option>
+        </select>
+      </div>
+
+      <div class="field-group">
         <label class="field-label">Devices</label>
         <div class="dropdown" id="deviceDropdown">
           <button
@@ -245,7 +262,7 @@
                     <span>Parameter Trend</span>
                     <strong id="analyticsAnnualChartTitle">Monthly average</strong>
                   </div>
-                  <span class="analytics-chart-key"><i class="analytics-line-key annual"></i>Average and range</span>
+                  <div id="analyticsTrendLegend" class="analytics-chart-legend"><span><i class="analytics-line-key annual"></i>Average and range</span></div>
                 </div>
                 <div class="analytics-trend-range-controls">
                   <label class="field-group" for="analyticsTrendRangeSelect">
@@ -334,6 +351,7 @@
             <p id="analyticsHeatmapMessage" class="analytics-trend-message"></p>
           </section>
 
+          <p id="analyticsPqStatus" class="analytics-trend-message" role="status"></p>
           <div class="analytics-insight-grid">
             <section class="analytics-panel analytics-ranking-panel">
               <div class="analytics-panel-heading">
@@ -346,7 +364,6 @@
               <div id="analyticsDeviceRanking" class="analytics-ranking-list"></div>
             </section>
 
-            <p id="analyticsPqStatus" class="analytics-trend-message" role="status"></p>
             <section class="analytics-panel analytics-pq-panel">
               <div class="analytics-panel-heading">
                 <div>
@@ -500,6 +517,7 @@
 
         <section id="billingKpis" class="analytics-kpi-grid billing-kpi-grid" aria-label="Billing summary"></section>
         <p id="billingAvailabilityMessage" class="billing-availability-message"></p>
+        <button id="retryBillingButton" class="secondary-button hidden" type="button">Retry Billing Data</button>
 
         <section class="analytics-panel billing-detail-panel">
           <div class="analytics-panel-heading">
@@ -708,25 +726,42 @@
         <section id="transformerMappingPanel" class="config-module-panel hidden" role="tabpanel" aria-labelledby="transformerMappingTab">
         <section class="config-card">
           <h3>Transformer Mapping</h3>
-          <p class="config-copy">Map the HT-side and LV-side devices for each step-down transformer so the report can calculate transformation ratio.</p>
+          <p class="config-copy">Map each transformer separately. An HT device may be shared by multiple LV devices; enter each transformer's rated kVA for load calculations.</p>
           <div class="config-filter-bar">
             <div class="field-group">
               <label class="field-label" for="transformerHtDeviceSelect">HT Device</label>
+              <input class="input-control mapping-device-search" type="search" data-select="transformerHtDeviceSelect" aria-label="Search HT devices" placeholder="Search HT devices">
               <select id="transformerHtDeviceSelect" class="input-control">
                 <option value="">Select HT device</option>
               </select>
             </div>
             <div class="field-group">
               <label class="field-label" for="transformerLvDeviceSelect">LV Device</label>
+              <input class="input-control mapping-device-search" type="search" data-select="transformerLvDeviceSelect" aria-label="Search LV devices" placeholder="Search LV devices">
               <select id="transformerLvDeviceSelect" class="input-control">
                 <option value="">Select LV device</option>
               </select>
             </div>
           </div>
+          <div class="field-group">
+            <label class="field-label" for="transformerRatedKva">Transformer Rating (kVA)</label>
+            <input id="transformerRatedKva" class="input-control" type="number" min="0.001" step="any" placeholder="Optional">
+          </div>
           <div class="config-actions">
             <button id="addTransformerMappingButton" class="generate-button" type="button">Save Mapping</button>
           </div>
           <div id="transformerMappingList" class="config-device-list" aria-label="Transformer mapping list"></div>
+        </section>
+        <section class="config-card">
+          <h3>Temperature And Pressure Sources</h3>
+          <p class="config-copy">Choose the HVT and its temperature and pressure source devices. Either source may be omitted or shared.</p>
+          <div class="config-filter-bar">
+            <label class="field-group"><span class="field-label">HVT Device</span><input class="input-control mapping-device-search" type="search" data-select="sensorHvtSelect" aria-label="Search HVT devices" placeholder="Search HVT devices"><select id="sensorHvtSelect" class="input-control"></select></label>
+            <label class="field-group"><span class="field-label">Temperature Source</span><input class="input-control mapping-device-search" type="search" data-select="sensorTemperatureSelect" aria-label="Search temperature sources" placeholder="Search temperature sources"><select id="sensorTemperatureSelect" class="input-control"></select></label>
+            <label class="field-group"><span class="field-label">Pressure Source</span><input class="input-control mapping-device-search" type="search" data-select="sensorPressureSelect" aria-label="Search pressure sources" placeholder="Search pressure sources"><select id="sensorPressureSelect" class="input-control"></select></label>
+          </div>
+          <div class="config-actions"><button id="saveSensorMappingButton" class="generate-button" type="button">Save Sensor Mapping</button></div>
+          <div id="sensorMappingList" class="config-device-list" aria-label="Sensor mapping list"></div>
         </section>
         </section>
 
@@ -753,6 +788,7 @@
               <select id="reportLinkGroupTypeSelect" class="input-control">
                 <option value="substation">Substation</option>
                 <option value="main-intake">Main Intake</option>
+                <option value="custom">Custom Group</option>
               </select>
             </label>
             <label class="field-group" for="reportLinkGroupSelect">
@@ -766,6 +802,7 @@
               <select id="reportLinkSideSelect" class="input-control">
                 <option value="HT">HT</option>
                 <option value="LV">LV</option>
+                <option value="ALL" hidden>All devices</option>
               </select>
             </label>
             <label class="field-group" for="reportLinkRangeSelect">
@@ -814,6 +851,16 @@
           </div>
 
           <div id="reportLinkList" class="config-device-list report-link-list" aria-label="Configured report links"></div>
+        </section>
+        <section class="config-card">
+          <h3>Custom Report Groups</h3>
+          <p class="config-copy">Create reusable groups of any project devices. A device may belong to multiple groups.</p>
+          <label class="field-group">Group Name<input id="customReportGroupName" class="input-control" maxlength="120" placeholder="Group name"></label>
+          <label class="field-group">Search Devices<input id="customReportGroupSearch" class="input-control" type="search" placeholder="Search devices"></label>
+          <div class="config-actions"><button id="customReportGroupSelectAll" type="button" class="secondary-button">Select filtered devices</button><button id="customReportGroupClear" type="button" class="secondary-button">Clear selection</button></div>
+          <div id="customReportGroupDevices" class="config-device-list" role="group" aria-label="Custom group devices"></div>
+          <div class="config-actions"><button id="customReportGroupSave" type="button" class="generate-button">Save Group</button><button id="customReportGroupCancel" type="button" class="secondary-button">New Group</button></div>
+          <div id="customReportGroupList" class="config-device-list" aria-label="Custom report groups"></div>
         </section>
         </section>
 

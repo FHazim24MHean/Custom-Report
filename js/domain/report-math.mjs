@@ -216,18 +216,6 @@ export function buildDerivedNominalMetrics(row) {
   addThreePhaseMetrics(derived, safeRow, "V", "V_AVG", "V_UNBALANCE");
   addThreePhaseMetrics(derived, safeRow, "A", "A_AVG", "A_UNBALANCE");
 
-  if (!Number.isFinite(parseNumericValue(safeRow.POWER_FACTOR))) {
-    const powerFactor = deriveRatioMetric(
-      safeRow,
-      "POWER_ACTIVE_SUM",
-      "POWER_APPARENT_SUM",
-      { clampMin: 0, clampMax: 1.2 }
-    );
-    if (powerFactor.value) derived.POWER_FACTOR = powerFactor.value;
-    if (powerFactor.min) derived.POWER_FACTOR_Min = powerFactor.min;
-    if (powerFactor.max) derived.POWER_FACTOR_Max = powerFactor.max;
-  }
-
   return derived;
 }
 

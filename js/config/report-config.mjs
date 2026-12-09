@@ -52,7 +52,12 @@ export const METRIC_TOLERANCES = {
   TRANSFORMATION_RATIO: { min: 0.0, max: 100.0 },
   V_UNBALANCE: { min: 0.0, max: 2.0 },
   A_UNBALANCE: { min: 0.0, max: 5.0 },
-  POWER_FACTOR: { min: 0.9, max: 1.0 },
+  POWER_FACTOR: { min: 0.85, max: 1.0 },
+};
+
+export const TRANSFORMER_SENSOR_LIMITS = {
+  TX_PRESSURE: { warning: 200, critical: 250, unit: "mbar" },
+  TX_TEMPERATURE: { warning: 70, critical: 90, unit: "degC" },
 };
 
 export const EXTRA_NOMINAL_METRIC_DEFINITIONS = [
@@ -104,7 +109,7 @@ export const EXTRA_NOMINAL_METRIC_DEFINITIONS = [
   },
   {
     key: "POWER_FACTOR",
-    queryValue: "POWER_FACTOR",
+    queryValue: "CosPhi",
     column: "LV Power Factor",
     unitColumn: "PowerFactorUnit",
     unitValue: "",
@@ -201,12 +206,9 @@ export const REPORT_METRIC_COLUMNS = [
   "LV Voltage",
   "HV Voltage",
   "Load",
-  "LV MSB Temp (from PLC)",
   "LV Power Factor",
   "LV Voltage Unbalance",
   "LV Current Unbalance",
-  "TX Voltage Ratio",
-  "TX Oil Pressure",
   "TX Temperature",
   "TX Pressure",
 ];
@@ -226,7 +228,6 @@ export const NOMINAL_STATUS_COLUMNS = [
   "LV Power Factor",
   "LV Voltage Unbalance",
   "LV Current Unbalance",
-  "TX Voltage Ratio",
 ];
 
 export const LEGEND_GAP_ROWS = 5;

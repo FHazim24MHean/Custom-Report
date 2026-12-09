@@ -111,7 +111,7 @@ test("uses conservative bounds when deriving power factor", () => {
   assert.deepEqual(result, { value: "0.90", min: "0.76", max: "0.97" });
 });
 
-test("builds averages, unbalance, and fallback power factor without replacing source data", () => {
+test("builds averages and unbalance without inventing power factor", () => {
   const derived = buildDerivedNominalMetrics({
     V1: 410,
     V2: 415,
@@ -125,7 +125,7 @@ test("builds averages, unbalance, and fallback power factor without replacing so
   });
   assert.equal(derived.V_AVG, undefined);
   assert.equal(derived.A_AVG, "100.00");
-  assert.equal(derived.POWER_FACTOR, "0.90");
+  assert.equal(derived.POWER_FACTOR, undefined);
 });
 
 test("does not derive unbalance extrema from independent phase extrema", () => {
